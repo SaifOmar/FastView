@@ -1,19 +1,28 @@
 // Command fastview is a fast, native database viewer.
-// P0 placeholder: the Gio window and event loop land in P1-A1
-// (see .docs/roadmap.md).
 package main
 
 import (
 	"fmt"
 	"os"
+
+	"fastview/internal/app"
+
+	gioapp "gioui.org/app"
 )
 
-const version = "0.0.1+p0"
+const version = "0.1.0"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
 		fmt.Println("fastview", version)
 		return
 	}
-	fmt.Println("fastview", version, "— UI arrives in phase P1 (.docs/roadmap.md)")
+	go func() {
+		w := new(gioapp.Window)
+		if err := app.New(w).Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "fastview:", err)
+			os.Exit(1)
+		}
+	}()
+	gioapp.Main()
 }
