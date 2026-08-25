@@ -1,28 +1,31 @@
 // Package app owns FastView's UI-thread event loop and application state.
 //
 // Threading rule (plans.md §3): nothing here may block. All database work
-// runs on goroutines launched via (*App).Go and mutates State under its
-// lock before calling win.Invalidate().
+// runs on goroutines launched via (*App).Go; results mutate State under its
+// lock, and completion calls win.Invalidate().
 package app
 
 import (
-	"image/color"
+	"context"
 
 	"gioui.org/app"
-	"gioui.org/layout"
 	"gioui.org/op"
-	"gioui.org/op/clip"
-	"gioui.org/op/paint"
 	"gioui.org/unit"
+	"gioui.org/widget/material"
+
+	"fastview/internal/db"
 )
 
 type App struct {
-	win *app.Window
-	ops op.Ops
+	win   *app.Window
+	ops   op.Ops
+	th    *material.Theme
+	w     shellWidgets
+	state State
 }
 
 func New(win *app.Window) *App {
-	return &App{win: win}
+	return &App{win: win, th: material.NewTheme()}
 }
 
 // Run drives the Gio event loop until the window is destroyed.
@@ -35,18 +38,48 @@ func (a *App) Run() error {
 	for {
 		switch e := a.win.Event().(type) {
 		case app.DestroyEvent:
+			a.state.CloseConn()
 			return e.Err
 		case app.FrameEvent:
 			gtx := app.NewContext(&a.ops, e)
-			a.layout(gtx)
+			a.layoutShell(gtx)
 			e.Frame(gtx.Ops)
 		}
 	}
 }
 
-// layout renders one frame. The full shell composition lands in P1-A2 (shell.go).
-func (a *App) layout(gtx layout.Context) layout.Dimensions {
-	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-	paint.Fill(gtx.Ops, color.NRGBA{R: 0x14, G: 0x16, B: 0x1A, A: 0xFF})
-	return layout.Dimensions{Size: gtx.Constraints.Max}
+// Go runs fn off the UI goroutine inside the current query scope; switching
+// tables or closing the connection canciles prior scopes. fn must only touch
+// State under lock. Invalidate fires when it returns so mutations repaint.
+func (a *App) Go(fn func(ctx context.Context)) {
+	ctx, done := a.state.queryScope()
+	go func() {
+		defer done()
+		fn(ctx)
+		a.win.Invalidate()
+	}()
+}
+
+// OpenConn adopts a live connection and makes it current, cancelling any
+// in-flight queries of the previous one. UI-thread only.
+func (a *App) OpenConn(c db.Conn, dsLabel string) {
+	a.state.OpenConn(c, dsLabel)
+	a.SetTitle(dsLabel)
+	a.win.Invalidate()
+}
+
+// SelectNode switches the active catalog node (table/view), cancelling any
+// in-flight queries for the previous one. UI-thread only.
+func (a *App) SelectNode(n db.Node) {
+	a.state.Select(n)
+	a.win.Invalidate()
+}
+
+// SetTitle updates the window title, e.g. "FastView — chinook.db".
+func (a *App) SetTitle(dataSource string) {
+	t := "FastView"
+	if dataSource != "" {
+		t = "FastView — " + dataSource
+	}
+	a.win.Option(app.Title(t))
 }
