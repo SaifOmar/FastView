@@ -1,0 +1,160 @@
+// State components per .docs/ui.md §5: every surface implements Loading,
+// Empty and Error. These are the shared building blocks.
+package ui
+
+import (
+	"image"
+
+	"gioui.org/font"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+
+	"fastview/internal/ui/theme"
+)
+
+// EmptyHint renders centered TextDim text, e.g. "No rows" or
+// "Open a database… (Ctrl+O)".
+func EmptyHint(gtx layout.Context, mt *material.Theme, text string) layout.Dimensions {
+	return centerLabel(gtx, mt, labelOpts{
+		txt: text, face: font.Font{}, size: theme.SizeBody, color: theme.TextDim,
+		w: gtx.Constraints.Max.X, h: gtx.Constraints.Max.Y,
+	})
+}
+
+// LoadingChip is the small "Loading…" overlay chip (Caption on SurfaceHi).
+func LoadingChip(gtx layout.Context, mt *material.Theme) layout.Dimensions {
+	const pad = 8
+	w := gtx.Dp(unit.Dp(72)) + gtx.Dp(unit.Dp(2*pad))
+	h := gtx.Dp(theme.SidebarItemH)
+	stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+	paintRect(gtx, image.Pt(w, h), theme.SurfaceHi)
+	op.Offset(image.Pt(pad, 0)).Add(gtx.Ops)
+	drawClippedLabel(gtx, mt, labelOpts{
+		txt: "Loading…", face: font.Font{}, size: theme.SizeCaption,
+		color: theme.TextDim, w: w - pad, h: h,
+	})
+	stack.Pop()
+	return layout.Dimensions{Size: image.Pt(w, h)}
+}
+
+// OverlayTopRight lays out main content, then draws overlay at its top-right
+// corner with an 8dp inset (grid loading state, ui.md §4.1).
+func OverlayTopRight(gtx layout.Context, main func(layout.Context) layout.Dimensions, overlay func(layout.Context) layout.Dimensions) layout.Dimensions {
+	dims := main(gtx)
+	macro := op.Record(gtx.Ops)
+	od := overlay(gtx)
+	call := macro.Stop()
+	inset := gtx.Dp(unit.Dp(8))
+	op.Offset(image.Pt(dims.Size.X-od.Size.X-inset, inset)).Add(gtx.Ops)
+	call.Add(gtx.Ops)
+	return dims
+}
+
+// ErrorPanel is the full-surface centered panel: message + Retry button
+// (grid error state, ui.md §5).
+type ErrorPanel struct {
+	retry widget.Clickable
+
+	msg     string
+	onRetry func()
+}
+
+func NewErrorPanel() *ErrorPanel { return &ErrorPanel{} }
+
+// Update sets message and callback; call each frame or on state change.
+func (e *ErrorPanel) Update(msg string, onRetry func()) {
+	e.msg, e.onRetry = msg, onRetry
+}
+
+func (e *ErrorPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dimensions {
+	if e.msg == "" {
+		return layout.Dimensions{}
+	}
+	w := min(gtx.Constraints.Max.X-gtx.Dp(unit.Dp(48)), gtx.Dp(unit.Dp(420)))
+	h := gtx.Dp(unit.Dp(120))
+
+	center := op.Offset(image.Pt((gtx.Constraints.Max.X-w)/2, max((gtx.Constraints.Max.Y-h)/2, 0))).Push(gtx.Ops)
+
+	stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+	paintRect(gtx, image.Pt(w, h), theme.Surface)
+	stack.Pop()
+
+	drawClippedLabel(gtx, mt, labelOpts{
+		txt:  TruncateMiddle(e.msg, 80),
+		face: font.Font{}, size: theme.SizeBody,
+		color: theme.Error, w: w - gtx.Dp(unit.Dp(32)), h: h / 2,
+	})
+
+	btnW, btnH := gtx.Dp(unit.Dp(96)), gtx.Dp(theme.SidebarItemH)
+	op.Offset(image.Pt((w-btnW)/2, h/2)).Add(gtx.Ops)
+	e.retry.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		bg := theme.SurfaceHi
+		if e.retry.Hovered() {
+			bg = theme.Border
+		}
+		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+		paintRect(gtx, image.Pt(btnW, btnH), bg)
+		stack.Pop()
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: "Retry", face: font.Font{}, size: theme.SizeBody,
+			color: theme.Text, w: btnW, h: btnH,
+		})
+		return layout.Dimensions{Size: image.Pt(btnW, btnH)}
+	})
+
+	if _, clicked := e.retry.Update(gtx); clicked && e.onRetry != nil {
+		e.onRetry()
+	}
+	center.Pop()
+
+	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)}
+}
+
+// InlineGroupError is the sidebar group-level inline error with a retry link
+// (ui.md §5 sidebar row).
+type InlineGroupError struct {
+	tag widget.Clickable
+
+	msg     string
+	OnRetry func()
+}
+
+func (g *InlineGroupError) Update(msg string, onRetry func()) {
+	g.msg, g.OnRetry = msg, onRetry
+}
+
+func (g *InlineGroupError) Layout(gtx layout.Context, mt *material.Theme) layout.Dimensions {
+	if g.msg == "" {
+		return layout.Dimensions{}
+	}
+	h := gtx.Dp(theme.SidebarItemH)
+	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+	g.tag.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt:  TruncateMiddle(g.msg+" — ", 40) + "retry",
+			face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextFaint, w: gtx.Constraints.Max.X, h: h,
+		})
+		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+	})
+	if _, clicked := g.tag.Update(gtx); clicked && g.OnRetry != nil {
+		g.OnRetry()
+	}
+	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+}
+
+func centerLabel(gtx layout.Context, mt *material.Theme, o labelOpts) layout.Dimensions {
+	x := (gtx.Constraints.Max.X - o.w) / 2
+	if x < 0 {
+		x = 0
+	}
+	y := (gtx.Constraints.Max.Y - o.h) / 3 // slightly above optical center
+	stack := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
+	drawClippedLabel(gtx, mt, o)
+	stack.Pop()
+	return layout.Dimensions{Size: gtx.Constraints.Min}
+}
