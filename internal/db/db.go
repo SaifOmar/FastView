@@ -48,7 +48,7 @@ type PageQuery struct {
 // Page is at most one page of rows. Callers page via the row cache.
 type Page struct {
 	Offset int
-	Rows   [][]byte // cells as raw text bytes; nil slice = SQL NULL
+	Rows   [][][]byte // len(Rows) <= Limit; outer = row, inner = cells; nil cell = SQL NULL
 }
 
 // Conn is implemented by each backend adapter (sqlite, postgres).

@@ -4,7 +4,6 @@
 package theme
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -145,16 +144,15 @@ func (f *FakeConn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
 		return &db.Page{Offset: q.Offset}, nil
 	}
 	end := min(q.Offset+q.Limit, len(idx))
-	rows := make([][]byte, 0, end-q.Offset)
+	rows := make([][][]byte, 0, end-q.Offset)
 	for _, i := range idx[q.Offset:end] {
 		cells := make([][]byte, len(t.cols))
 		for c := range t.cols {
 			cells[c] = f.cell(t, i, c)
 		}
-		// Interim encoding while the frozen contract keeps Rows [][]byte:
-		// one row = its cells joined by '\t' (same convention as the copy-as-TSV
-		// feature). Proposal to change Rows to [][][]byte filed in plans.md §6.
-		rows = append(rows, bytes.Join(cells, []byte{'\t'}))
+		// Contract proposal #1 landed (plans.md §6): rows are cells directly;
+		// the interim '\t'-joined encoding is dropped as signed off by C.
+		rows = append(rows, cells)
 	}
 	return &db.Page{Offset: q.Offset, Rows: rows}, ctx.Err()
 }

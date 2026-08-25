@@ -21,10 +21,12 @@ import (
 	"fastview/internal/ui/theme"
 )
 
-// GridProps is the UI-side seam defined in plans.md §4 (frozen shape).
+// GridProps is the UI-side seam defined in plans.md §4.
+// Shape updated 2026-08-26 via Contract Changelog proposal #1 (A+C LGTM):
+// Rows is rows-of-cells; nil cell = SQL NULL.
 type GridProps struct {
 	Columns  []db.Column
-	Rows     [][]byte // exactly what's on screen (interim: cells '\t'-joined)
+	Rows     [][][]byte // exactly what's on screen
 	SortCol  string
 	SortDir  db.SortDir
 	Selected int // row index within visible set, -1 = none
