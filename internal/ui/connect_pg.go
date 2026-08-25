@@ -58,10 +58,14 @@ func (p PgConnParams) Validate() error {
 	return nil
 }
 
-// ConnectPgProps wires the card to the shell. OnTest receives a snapshot;
-// report the outcome later via SetTestResult (async — never block the UI).
+// ConnectPgProps wires the card to the shell. OnTest/OnConnect receive a
+// snapshot and must run async; report outcomes via SetTestResult /
+// SetConnectError. CancelConnect is invoked when Connect is clicked while a
+// connect attempt is in flight (shell drops its context).
 type ConnectPgProps struct {
-	OnTest func(params PgConnParams)
+	OnTest        func(params PgConnParams)
+	OnConnect     func(params PgConnParams)
+	CancelConnect func()
 }
 
 // ConnectPg holds the Postgres card's state.
@@ -74,6 +78,11 @@ type ConnectPg struct {
 	testMsg  string
 	testOk   bool
 	testBusy bool
+
+	connect   widget.Clickable
+	connBusy  bool
+	connErr   string
+	spinnerAt int64 // ms timestamp of last spinner frame, drives repaint cadence
 }
 
 func NewConnectPg() *ConnectPg {
@@ -89,6 +98,12 @@ func NewConnectPg() *ConnectPg {
 func (c *ConnectPg) SetTestResult(msg string, ok bool) {
 	c.testBusy = false
 	c.testMsg, c.testOk = msg, ok
+}
+
+// SetConnectError surfaces a failed connect attempt; busy state clears.
+func (c *ConnectPg) SetConnectError(msg string) {
+	c.connBusy = false
+	c.connErr = msg
 }
 
 // Form snapshots the current fields (normalized).
@@ -198,6 +213,54 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 		drawClippedLabel(gtx, mt, labelOpts{
 			txt: TruncateMiddle(c.testMsg, 40), face: font.Font{}, size: theme.SizeCaption,
 			color: msgColor, w: cardW - btnW - gtx.Dp(unit.Dp(20)), h: btnH,
+		})
+	}
+
+	// Connect / Cancel button (async UX, P3-C2).
+	y += btnH + gtx.Dp(theme.SidebarItemH)
+	op.Offset(image.Pt(0, y)).Add(gtx.Ops)
+	connW := btnW
+	connH := btnH
+	cLabel, cBg := "Connect", theme.Accent
+	cFg := theme.Bg
+	if c.connBusy {
+		cLabel = SpinnerChar(gtx.Now) + " Connecting… (cancel)"
+		cBg = theme.SurfaceHi
+		cFg = theme.Text
+	}
+	c.connect.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(connW*2, connH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+		paintRect(gtx, image.Pt(connW*2, connH), cBg)
+		stack.Pop()
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: cLabel, face: font.Font{}, size: theme.SizeBody,
+			color: cFg, w: connW * 2, h: connH,
+		})
+		return layout.Dimensions{Size: image.Pt(connW*2, connH)}
+	})
+	if _, clicked := c.connect.Update(gtx); clicked {
+		switch {
+		case c.connBusy:
+			if p.CancelConnect != nil {
+				p.CancelConnect() // shell cancels the in-flight context
+			}
+			c.connBusy = false
+			c.connErr = "connect cancelled"
+		default:
+			if err := c.Form().Validate(); err != nil {
+				c.connErr = err.Error()
+			} else if p.OnConnect != nil {
+				c.connBusy = true
+				c.connErr = ""
+				p.OnConnect(c.Form())
+			}
+		}
+	}
+	if c.connErr != "" {
+		op.Offset(image.Pt(connW*2+gtx.Dp(unit.Dp(12)), 0)).Add(gtx.Ops)
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: TruncateMiddle(c.connErr, 40), face: font.Font{}, size: theme.SizeCaption,
+			color: theme.Error, w: cardW - connW*2 - gtx.Dp(unit.Dp(20)), h: connH,
 		})
 	}
 
