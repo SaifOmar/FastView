@@ -59,6 +59,42 @@ func TestFormatCell(t *testing.T) {
 	}
 }
 
+func TestNextSort(t *testing.T) {
+	tests := []struct {
+		cur, want db.SortDir
+	}{
+		{db.SortNone, db.SortAsc},
+		{db.SortAsc, db.SortDesc},
+		{db.SortDesc, db.SortNone},
+	}
+	for _, tt := range tests {
+		if got := NextSort(tt.cur); got != tt.want {
+			t.Errorf("NextSort(%d) = %d, want %d", tt.cur, got, tt.want)
+		}
+	}
+}
+
+func TestSortGlyph(t *testing.T) {
+	tests := []struct {
+		activeCol string
+		dir       db.SortDir
+		col       string
+		want      string
+	}{
+		{"name", db.SortAsc, "name", " ▲"},
+		{"name", db.SortDesc, "name", " ▼"},
+		{"name", db.SortAsc, "age", ""},
+		{"name", db.SortNone, "name", ""},
+		{"", db.SortAsc, "name", ""},
+	}
+	for _, tt := range tests {
+		got := sortGlyph(tt.activeCol, tt.dir, tt.col)
+		if got != tt.want {
+			t.Errorf("sortGlyph(%q, %d, %q) = %q, want %q", tt.activeCol, tt.dir, tt.col, got, tt.want)
+		}
+	}
+}
+
 func TestSplitRow(t *testing.T) {
 	tests := []struct {
 		row  []byte

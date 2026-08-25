@@ -43,12 +43,13 @@ type Grid struct {
 
 	lastPress       time.Time
 	lastPressRow    int
+	hoverCol        int // header column under the pointer, -1 = none
 	PendingActivate int // row index of last double-click; consumer reads and resets to -1
 }
 
 // NewGrid returns grid state ready for Layout.
 func NewGrid() *Grid {
-	return &Grid{list: layout.List{Axis: layout.Vertical}, PendingActivate: -1}
+	return &Grid{list: layout.List{Axis: layout.Vertical}, hoverCol: -1, PendingActivate: -1}
 }
 
 const doubleClickWindow = 300 * time.Millisecond
@@ -125,20 +126,98 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
 	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.Surface)
 
+	var seen []colTag
 	x := 0
 	for i, col := range p.Columns {
 		if i >= len(widths) || x >= gtx.Constraints.Max.X {
 			break // clip-at-column-edge: never lay out off-screen columns
 		}
 		wpx := min(gtx.Dp(widths[i]), gtx.Constraints.Max.X-x)
+		tag := colTag(i)
+
+		labelColor := theme.TextDim
+		glyph := sortGlyph(p.SortCol, p.SortDir, col.Name)
+		if glyph != "" {
+			labelColor = theme.Accent // active sort column in Accent (ui.md §4.1)
+		}
+		if g.hoverCol == i {
+			paintRect(gtx, image.Pt(wpx, h), theme.SurfaceHi) // hover tint (snap per ui.md §6)
+			if labelColor == theme.TextDim {
+				labelColor = theme.Text
+			}
+		}
 		drawClippedLabel(gtx, mt, labelOpts{
-			txt: col.Name, face: font.Font{}, size: theme.SizeCaption,
-			color: theme.TextDim, w: wpx, h: h,
+			txt: col.Name + glyph, face: font.Font{}, size: theme.SizeCaption,
+			color: labelColor, w: wpx, h: h,
 		})
+
+		event.Op(gtx.Ops, tag)
+		pointer.CursorPointer.Add(gtx.Ops)
+		seen = append(seen, tag)
 		x += wpx
 	}
+	g.handleHeaderEvents(gtx, p, seen)
 	stack.Pop()
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+}
+
+// NextSort cycles SortNone → SortAsc → SortDesc → SortNone (ui.md §4.1).
+func NextSort(cur db.SortDir) db.SortDir {
+	switch cur {
+	case db.SortNone:
+		return db.SortAsc
+	case db.SortAsc:
+		return db.SortDesc
+	default:
+		return db.SortNone
+	}
+}
+
+// sortGlyph returns the " ▲"/" ▼" glyph for the active sort column, else "".
+func sortGlyph(activeCol string, dir db.SortDir, col string) string {
+	if col != activeCol || dir == db.SortNone {
+		return ""
+	}
+	if dir == db.SortAsc {
+		return " ▲"
+	}
+	return " ▼"
+}
+
+type colTag int
+
+func (g *Grid) handleHeaderEvents(gtx layout.Context, p GridProps, seen []colTag) {
+	for _, tag := range seen {
+		for {
+			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press | pointer.Enter | pointer.Leave})
+			if !ok {
+				break
+			}
+			e, isPointer := ev.(pointer.Event)
+			if !isPointer {
+				continue
+			}
+			i := int(tag)
+			switch e.Kind {
+			case pointer.Enter:
+				g.hoverCol = i
+			case pointer.Leave:
+				if g.hoverCol == i {
+					g.hoverCol = -1
+				}
+			case pointer.Press:
+				if p.OnSort == nil || i >= len(p.Columns) {
+					continue
+				}
+				col := p.Columns[i]
+				cur := db.SortNone
+				if col.Name == p.SortCol {
+					cur = p.SortDir
+				}
+				p.OnSort(col.Name, NextSort(cur))
+			}
+		}
+	}
 }
 
 func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths []unit.Dp, i int, tag rowTag) layout.Dimensions {
