@@ -1,0 +1,294 @@
+// Sidebar schema tree per .docs/ui.md §4.2: collapsible Tables/Views/Indexes
+// groups with state memory, lazy children via OnExpand, item select callback.
+package ui
+
+import (
+	"fmt"
+	"image"
+	"strconv"
+	"time"
+
+	"gioui.org/font"
+	"gioui.org/io/event"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/unit"
+	"gioui.org/widget/material"
+
+	"fastview/internal/db"
+	"fastview/internal/ui/theme"
+)
+
+// SidebarProps wires the sidebar to app state (C consumes; A integrates).
+type SidebarProps struct {
+	Nodes       []db.Node // catalog entries, any order — grouping is internal
+	Selected    string    // "schema.name" key of the selected node, "" = none
+	LoadingNode string    // node whose children are loading → spinner char
+	OnSelect    func(node db.Node)
+	OnExpand    func(node db.Node) []db.Column // lazy children when Columns empty
+}
+
+type rowKind uint8
+
+const (
+	rowGroup rowKind = iota
+	rowItem
+	rowChild
+)
+
+// sidebarRow is one flattened line of the tree for a frame.
+type sidebarRow struct {
+	key     string // stable identity: group label / "schema.name" / item#childIdx
+	kind    rowKind
+	depth   int
+	label   string
+	dim     string // schema prefix rendered TextDim, if any
+	right   string // EstRows hint, right-aligned faint
+	node    db.Node
+	child   string // child type label when kind == rowChild
+	spinner bool   // show loading spinner instead of chevron
+}
+
+var groupOrder = []struct {
+	label string
+	kind  db.NodeKind
+}{
+	{"Tables", db.KindTable},
+	{"Views", db.KindView},
+	{"Indexes", db.KindIndex},
+}
+
+func nodeKey(n db.Node) string {
+	if n.Schema == "" {
+		return n.Name
+	}
+	return n.Schema + "." + n.Name
+}
+
+// flatten computes the visible rows from catalog nodes + collapse/expand state.
+func (s *Sidebar) flatten(p SidebarProps) []sidebarRow {
+	var rows []sidebarRow
+	for _, g := range groupOrder {
+		var items []db.Node
+		for _, n := range p.Nodes {
+			if n.Kind == g.kind {
+				items = append(items, n)
+			}
+		}
+		rows = append(rows, sidebarRow{
+			key: g.label, kind: rowGroup, depth: 0,
+			label: g.label + chevron(s.collapsedGroups[g.label]),
+		})
+		if s.collapsedGroups[g.label] {
+			continue
+		}
+		for _, n := range items {
+			key := nodeKey(n)
+			row := sidebarRow{
+				key: key, kind: rowItem, depth: 1,
+				label: n.Name,
+				node:  n,
+			}
+			if n.Schema != "" {
+				row.dim = n.Schema + "." // dimmed prefix per ui.md §4.2
+			}
+			if n.EstRows > 0 {
+				row.right = formatEstRows(n.EstRows)
+			}
+			row.spinner = p.LoadingNode == key
+			rows = append(rows, row)
+
+			if !s.expandedNodes[key] {
+				continue
+			}
+			cols := n.Columns
+			if len(cols) == 0 && p.OnExpand != nil {
+				cols = p.OnExpand(n)
+			}
+			for ci, c := range cols {
+				label := c.Name
+				typ := c.DBType
+				if c.IsPK {
+					label += " ·PK"
+				}
+				rows = append(rows, sidebarRow{
+					key: key + "#" + strconv.Itoa(ci), kind: rowChild, depth: 2,
+					label: label, child: typ, node: n,
+				})
+			}
+		}
+	}
+	return rows
+}
+
+func chevron(collapsed bool) string {
+	if collapsed {
+		return " ▸"
+	}
+	return " ▾"
+}
+
+// formatEstRows renders a compact row estimate ("1k", "1.2k", "3.4M").
+func formatEstRows(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%gM", float64(n)/1_000_000)
+	case n >= 1000:
+		return fmt.Sprintf("%gk", float64(n)/1000)
+	default:
+		return strconv.FormatInt(n, 10)
+	}
+}
+
+// SpinnerChar picks a braille frame ~120ms apart; loading indicator only.
+func SpinnerChar(now time.Time) string {
+	const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+	return string(frames[(now.UnixMilli()/120)%int64(len(frames))])
+}
+
+// Sidebar holds the tree's persistent widget/session state.
+type Sidebar struct {
+	list            layout.List
+	collapsedGroups map[string]bool
+	expandedNodes   map[string]bool
+	hoverKey        string
+}
+
+func NewSidebar() *Sidebar {
+	return &Sidebar{
+		list:            layout.List{Axis: layout.Vertical},
+		collapsedGroups: map[string]bool{},
+		expandedNodes:   map[string]bool{},
+	}
+}
+
+// ToggleGroup flips a group's collapse state (exported for keyboard map later).
+func (s *Sidebar) ToggleGroup(label string) {
+	s.collapsedGroups[label] = !s.collapsedGroups[label]
+}
+
+// ExpandNode sets/clears a node's children visibility.
+func (s *Sidebar) ExpandNode(key string, expand bool) {
+	s.expandedNodes[key] = expand
+}
+
+func (s *Sidebar) Layout(gtx layout.Context, mt *material.Theme, p SidebarProps) layout.Dimensions {
+	rows := s.flatten(p)
+
+	var seen []string
+	dims := s.list.Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+		r := rows[i]
+		seen = append(seen, r.key)
+		return s.drawRow(gtx, mt, p, r, gtx.Now)
+	})
+	s.handleEvents(gtx, p, rows, seen)
+	return dims
+}
+
+func (s *Sidebar) drawRow(gtx layout.Context, mt *material.Theme, p SidebarProps, r sidebarRow, now time.Time) layout.Dimensions {
+	h := gtx.Dp(theme.SidebarItemH)
+	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+
+	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
+
+	selected := r.kind == rowItem && r.key == p.Selected
+	bg := colorTransparent
+	if selected || s.hoverKey == r.key {
+		bg = theme.SurfaceHi
+	}
+	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), bg)
+	if selected {
+		paintRect(gtx, image.Pt(gtx.Dp(2), h), theme.Accent)
+	}
+
+	indent := gtx.Dp(unit.Dp(8)) * r.depth
+	op.Offset(image.Pt(indent, 0)).Add(gtx.Ops)
+
+	face := font.Font{}
+	size := theme.SizeBody
+	color := theme.Text
+	if r.kind == rowGroup {
+		face.Weight = font.SemiBold
+		color = theme.TextDim
+	} else if r.kind == rowChild {
+		size = theme.SizeCaption
+		color = theme.TextDim
+	}
+
+	txt := r.label
+	if r.spinner {
+		txt = SpinnerChar(now) + " " + r.label
+	}
+	if r.dim != "" {
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: r.dim, face: face, size: size, color: theme.TextFaint,
+			w: gtx.Dp(unit.Dp(200)), h: h,
+		})
+	}
+
+	w := gtx.Constraints.Max.X - indent - gtx.Dp(unit.Dp(48))
+	if w < 40 {
+		w = 40
+	}
+	drawClippedLabel(gtx, mt, labelOpts{
+		txt: txt, face: face, size: size, color: color, w: w, h: h,
+	})
+
+	// Right-aligned faint EstRows hint.
+	if r.right != "" {
+		op.Offset(image.Pt(w-gtx.Dp(unit.Dp(56)), 0)).Add(gtx.Ops)
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: r.right, face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextFaint, w: gtx.Dp(unit.Dp(52)), h: h,
+		})
+	}
+
+	event.Op(gtx.Ops, r.key)
+	pointer.CursorPointer.Add(gtx.Ops)
+	stack.Pop()
+
+	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+}
+
+func (s *Sidebar) handleEvents(gtx layout.Context, p SidebarProps, rows []sidebarRow, seen []string) {
+	byKey := make(map[string]sidebarRow, len(rows))
+	for _, r := range rows {
+		byKey[r.key] = r
+	}
+	for _, key := range seen {
+		for {
+			ev, ok := gtx.Event(pointer.Filter{Target: key, Kinds: pointer.Press | pointer.Enter | pointer.Leave})
+			if !ok {
+				break
+			}
+			e, isPointer := ev.(pointer.Event)
+			if !isPointer {
+				continue
+			}
+			switch e.Kind {
+			case pointer.Enter:
+				s.hoverKey = key
+			case pointer.Leave:
+				if s.hoverKey == key {
+					s.hoverKey = ""
+				}
+			case pointer.Press:
+				r, known := byKey[key]
+				if !known {
+					continue
+				}
+				switch r.kind {
+				case rowGroup:
+					s.ToggleGroup(r.key)
+				case rowItem:
+					// Single-click selects AND loads (ui.md §4.2).
+					if p.OnSelect != nil {
+						p.OnSelect(r.node)
+					}
+				}
+			}
+		}
+	}
+}
