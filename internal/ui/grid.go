@@ -93,12 +93,6 @@ func FormatCell(col db.Column, raw []byte) (txt string, isNull bool) {
 	return string(raw), false
 }
 
-// splitRow decodes a Page row from the interim '\t'-joined encoding
-// (see internal/ui/theme/fake.go and the contract changelog in plans.md).
-func splitRow(row []byte) []string {
-	return strings.Split(string(row), "\t")
-}
-
 // Layout draws the grid for this frame and routes clicks to p.OnSelect /
 // PendingActivate. It never blocks and lays out only visible rows.
 func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layout.Dimensions {
@@ -236,7 +230,7 @@ func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths [
 	}
 	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), bg)
 
-	cells := splitRow(p.Rows[i])
+	cells := p.Rows[i]
 	x := 0
 	for c := range widths {
 		if c >= len(p.Columns) || x >= gtx.Constraints.Max.X {

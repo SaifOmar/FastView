@@ -94,26 +94,3 @@ func TestSortGlyph(t *testing.T) {
 		}
 	}
 }
-
-func TestSplitRow(t *testing.T) {
-	tests := []struct {
-		row  []byte
-		want []string
-	}{
-		{[]byte("a\tb\tc"), []string{"a", "b", "c"}},
-		{[]byte("single"), []string{"single"}},
-		{[]byte("a\t\tc"), []string{"a", "", "c"}}, // empty middle field = NULL (interim encoding)
-		{nil, []string{""}},
-	}
-	for _, tt := range tests {
-		got := splitRow(tt.row)
-		if len(got) != len(tt.want) {
-			t.Fatalf("splitRow(%q): got %d fields, want %d", tt.row, len(got), len(tt.want))
-		}
-		for i := range got {
-			if got[i] != tt.want[i] {
-				t.Errorf("splitRow(%q)[%d] = %q, want %q", tt.row, i, got[i], tt.want[i])
-			}
-		}
-	}
-}

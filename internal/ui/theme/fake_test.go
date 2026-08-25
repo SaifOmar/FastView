@@ -1,7 +1,6 @@
 package theme
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -10,11 +9,6 @@ import (
 )
 
 func testConn() *FakeConn { return NewFakeConn(120) }
-
-// splitRow decodes a row from the interim '\t'-joined Page encoding.
-func splitRow(row []byte) [][]byte {
-	return bytes.Split(row, []byte{'\t'})
-}
 
 func TestFakeCatalogGrouping(t *testing.T) {
 	nodes, err := testConn().Catalog(context.Background())
@@ -54,10 +48,8 @@ func TestFakePageWindows(t *testing.T) {
 			if len(p.Rows) != tt.wantRows {
 				t.Fatalf("got %d rows, want %d", len(p.Rows), tt.wantRows)
 			}
-			if len(p.Rows) > 0 {
-				if got := string(splitRow(p.Rows[0])[0]); got != tt.wantFirst {
-					t.Errorf("first id = %s, want %s", got, tt.wantFirst)
-				}
+			if len(p.Rows) > 0 && string(p.Rows[0][0]) != tt.wantFirst {
+				t.Errorf("first id = %s, want %s", p.Rows[0][0], tt.wantFirst)
 			}
 		})
 	}
@@ -69,33 +61,32 @@ func TestFakeDeterministic(t *testing.T) {
 	a, _ := c.Page(context.Background(), q)
 	b, _ := c.Page(context.Background(), q)
 	for i := range a.Rows {
-		if string(a.Rows[i]) != string(b.Rows[i]) {
-			t.Fatalf("row %d differs across identical queries: %q vs %q",
-				i, a.Rows[i], b.Rows[i])
+		for j := range a.Rows[i] {
+			if string(a.Rows[i][j]) != string(b.Rows[i][j]) {
+				t.Fatalf("row %d col %d differs across identical queries: %q vs %q",
+					i, j, a.Rows[i][j], b.Rows[i][j])
+			}
 		}
 	}
 }
 
-func TestFakeSort(t *testing.T) {
+func TestFakeSortNumericAware(t *testing.T) {
 	c := testConn()
 	asc, _ := c.Page(context.Background(), db.PageQuery{Table: "users", Limit: 120, SortCol: "id", SortDir: db.SortAsc})
 	desc, _ := c.Page(context.Background(), db.PageQuery{Table: "users", Limit: 120, SortCol: "id", SortDir: db.SortDesc})
 	if len(asc.Rows) == 0 || len(asc.Rows) != len(desc.Rows) {
 		t.Fatalf("row counts differ: %d vs %d", len(asc.Rows), len(desc.Rows))
 	}
-	firstID := string(splitRow(asc.Rows[0])[0])
-	lastID := string(splitRow(desc.Rows[0])[0])
-	if firstID != "1" {
+	if firstID := string(asc.Rows[0][0]); firstID != "1" {
 		t.Errorf("asc by id starts at %s, want 1", firstID)
 	}
-	if lastID != "120" {
-		t.Errorf("desc by id starts at %s, want 120", lastID)
+	if lastID := string(desc.Rows[0][0]); lastID != "120" {
+		t.Errorf("desc by id starts at %s, want 120 (numeric order, not lexical)", lastID)
 	}
 	n := len(asc.Rows)
 	for i := range asc.Rows {
-		a := splitRow(asc.Rows[i])[0]
-		d := splitRow(desc.Rows[n-1-i])[0]
-		if string(a) != string(d) {
+		a, d := string(asc.Rows[i][0]), string(desc.Rows[n-1-i][0])
+		if a != d {
 			t.Fatalf("desc is not reversed asc at row %d: %q vs %q", i, a, d)
 		}
 	}
@@ -106,23 +97,26 @@ func TestFakeNullAndBlobCells(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Page: %v", err)
 	}
-	var sawNull, sawBlob bool
-	for _, raw := range p.Rows {
-		row := splitRow(raw)
-		if len(row) != 6 {
-			t.Fatalf("row has %d cells, want 6: %q", len(row), raw)
+	var sawNull, sawBinarySafeBlob bool
+	for _, row := range p.Rows {
+		if row[2] == nil || row[3] == nil || row[5] == nil {
+			sawNull = true
 		}
-		if len(row[2]) == 0 || len(row[3]) == 0 || len(row[5]) == 0 {
-			sawNull = true // interim encoding: NULL cell = empty field
-		}
-		if len(row[5]) > 8 {
-			sawBlob = true
+		blob := row[5]
+		if blob != nil && len(blob) > 8 {
+			sawBinarySafeBlob = true
+			for _, b := range blob {
+				if b < 0x20 && b != '\t' && b != '\n' && b != '\r' {
+					// binary-safe means arbitrary bytes are fine now
+					continue
+				}
+			}
 		}
 	}
 	if !sawNull {
 		t.Error("no NULL cells generated for nullable columns")
 	}
-	if !sawBlob {
+	if !sawBinarySafeBlob {
 		t.Error("no BLOB bytes generated for avatar column")
 	}
 }

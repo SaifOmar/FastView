@@ -148,10 +148,8 @@ func (f *FakeConn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
 	for _, i := range idx[q.Offset:end] {
 		cells := make([][]byte, len(t.cols))
 		for c := range t.cols {
-			cells[c] = f.cell(t, i, c)
+			cells[c] = f.cell(t, i, c) // nil = SQL NULL per contract
 		}
-		// Contract proposal #1 landed (plans.md §6): rows are cells directly;
-		// the interim '\t'-joined encoding is dropped as signed off by C.
 		rows = append(rows, cells)
 	}
 	return &db.Page{Offset: q.Offset, Rows: rows}, ctx.Err()
@@ -181,22 +179,11 @@ func (f *FakeConn) cell(t *fakeTable, row, c int) []byte {
 	case "BLOB":
 		n := 8 + int(hashByte(key+".len"))%56
 		b := make([]byte, n)
-		h := hash64(key)
-		binary.BigEndian.PutUint64(b[:8], h)
-		for i := 0; i < 8; i++ {
-			if b[i] == '\t' || b[i] == '\n' || b[i] == '\r' {
-				b[i] = '?'
-			}
-		}
+		binary.BigEndian.PutUint64(b[:8], hash64(key))
 		for i := 8; i < n; i++ {
 			b[i] = hashByte(key + fmt.Sprint(i))
-			// Interim TSV row encoding cannot carry raw separators inside a
-			// BLOB; swap them out (binary-safe blobs arrive with [][][]byte).
-			if b[i] == '\t' || b[i] == '\n' || b[i] == '\r' {
-				b[i] = '?'
-			}
 		}
-		return b
+		return b // arbitrary bytes: rows-of-cells contract is binary-safe
 	default: // TEXT
 		w1 := words[hash64(key)%uint64(len(words))]
 		w2 := words[hash64(key+".2")%uint64(len(words))]
