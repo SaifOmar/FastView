@@ -43,6 +43,12 @@ type PageQuery struct {
 	SortCol string // MUST be a column from Catalog, else error
 	SortDir SortDir
 	Filter  string // raw WHERE fragment ("price > 10 AND ..."), "" = none
+
+	// CursorValue carries the last-seen sort-key value for keyset
+	// pagination (contract changelog 2026-08-26 #2). Empty = first page /
+	// OFFSET fallback; adapters ignore it when the table has no PK or
+	// SortCol is not the PK.
+	CursorValue string
 }
 
 // Page is at most one page of rows. Callers page via the row cache.

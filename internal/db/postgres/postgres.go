@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,6 +43,9 @@ type Options struct {
 // no extra serialization.
 type Conn struct {
 	pool *pgxpool.Pool
+
+	colsMu      sync.Mutex
+	schemaCache map[string]schemaEntry // per-table columns + PK for page planning
 }
 
 // Open builds the connstring from opts and connects under a timeout
@@ -78,7 +82,7 @@ func Open(ctx context.Context, opts Options) (*Conn, error) {
 		return nil, fmt.Errorf("postgres ping %s:%d/%s: %w",
 			opts.Host, portOr(opts.Port), opts.Database, err)
 	}
-	return &Conn{pool: pool}, nil
+	return &Conn{pool: pool, schemaCache: make(map[string]schemaEntry)}, nil
 }
 
 // Close releases all pooled connections; in-flight queries are canceled

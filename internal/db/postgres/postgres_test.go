@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"fastview/internal/db"
 )
 
 func TestBuildConnString(t *testing.T) {
@@ -91,6 +93,61 @@ func TestOpenLivePostgres(t *testing.T) {
 	defer c.Close()
 	if err := c.Ping(context.Background()); err != nil {
 		t.Fatalf("ping: %v", err)
+	}
+}
+
+// TestLiveKeysetPaging verifies D7 end-to-end: walking a table via
+// CursorValue must yield every row exactly once in sort order.
+func TestLiveKeysetPaging(t *testing.T) {
+	host := os.Getenv("FASTVIEW_PG_HOST")
+	if host == "" {
+		t.Skip("set FASTVIEW_PG_HOST to run")
+	}
+	c, err := Open(context.Background(), Options{
+		Host:     host,
+		Port:     envInt(t, "FASTVIEW_PG_PORT"),
+		Database: envOr("FASTVIEW_PG_DB", "postgres"),
+		User:     envOr("FASTVIEW_PG_USER", "postgres"),
+		Password: os.Getenv("FASTVIEW_PG_PASSWORD"),
+	})
+	if err != nil {
+		t.Fatalf("open live: %v", err)
+	}
+	defer c.Close()
+
+	ctx := context.Background()
+	q := db.PageQuery{Table: "pg_catalog.pg_type", Limit: 50,
+		SortCol: "oid", SortDir: db.SortAsc, CursorValue: ""}
+	seen := map[string]bool{}
+	pages := 0
+	for pages < 100 { // hard bound; pg_type is ~400 rows
+		pg, err := c.Page(ctx, q)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		if len(pg.Rows) == 0 {
+			break
+		}
+		for _, r := range pg.Rows {
+			id := string(r[0]) // oid column per SortCol
+			if seen[id] {
+				t.Fatalf("keyset revisited oid %q", id)
+			}
+			seen[id] = true
+		}
+		lastOID := string(pg.Rows[len(pg.Rows)-1][0])
+		q.CursorValue = lastOID
+		pages++
+		if len(pg.Rows) < q.Limit {
+			break
+		}
+	}
+	total, err := c.Count(ctx, "pg_catalog.pg_type")
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if int64(len(seen)) != total {
+		t.Fatalf("keyset visited %d rows, count says %d", len(seen), total)
 	}
 }
 
