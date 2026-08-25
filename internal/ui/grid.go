@@ -1,0 +1,217 @@
+// Grid v1 per .docs/ui.md §4.1: visible-rows-only rendering, fixed 28px rows,
+// sticky header (drawn once above the scrolling viewport), hard clip at column
+// edges, NULL/blob cell rendering. Sort cycling lives in P1-C3.
+package ui
+
+import (
+	"fmt"
+	"image"
+	"strings"
+	"time"
+
+	"gioui.org/font"
+	"gioui.org/io/event"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op/clip"
+	"gioui.org/unit"
+	"gioui.org/widget/material"
+
+	"fastview/internal/db"
+	"fastview/internal/ui/theme"
+)
+
+// GridProps is the UI-side seam defined in plans.md §4 (frozen shape).
+type GridProps struct {
+	Columns  []db.Column
+	Rows     [][]byte // exactly what's on screen (interim: cells '\t'-joined)
+	SortCol  string
+	SortDir  db.SortDir
+	Selected int // row index within visible set, -1 = none
+	OnSort   func(col string, dir db.SortDir)
+	OnSelect func(rowIdx int)
+	OnFilter func(fragment string)
+	OnExport func()
+}
+
+// rowTag is a per-row input tag; value identity makes event lookup stable.
+type rowTag int
+
+// Grid is the grid's persistent widget state; one instance per mounted grid.
+type Grid struct {
+	list layout.List
+
+	lastPress       time.Time
+	lastPressRow    int
+	PendingActivate int // row index of last double-click; consumer reads and resets to -1
+}
+
+// NewGrid returns grid state ready for Layout.
+func NewGrid() *Grid {
+	return &Grid{list: layout.List{Axis: layout.Vertical}, PendingActivate: -1}
+}
+
+const doubleClickWindow = 300 * time.Millisecond
+
+// DefaultWidths returns spec'd column widths (ui.md §4.1): first text-ish
+// column gets 220dp, everything else 120dp. Resize is P4-C2.
+func DefaultWidths(cols []db.Column) []unit.Dp {
+	w := make([]unit.Dp, len(cols))
+	for i := range cols {
+		if i == 0 && textish(cols[0].DBType) {
+			w[i] = unit.Dp(220)
+			continue
+		}
+		w[i] = unit.Dp(120)
+	}
+	return w
+}
+
+func textish(dbType string) bool {
+	t := strings.ToUpper(dbType)
+	for _, marker := range []string{"TEXT", "CHAR", "CLOB", "JSON"} {
+		if strings.Contains(t, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// FormatCell maps a raw db cell to display text. NULL ⇒ faint italic "NULL";
+// BLOB-typed columns render as `<blob N B>` regardless of payload (ui.md §4.1).
+func FormatCell(col db.Column, raw []byte) (txt string, isNull bool) {
+	if len(raw) == 0 {
+		return "NULL", true
+	}
+	if strings.Contains(strings.ToUpper(col.DBType), "BLOB") ||
+		strings.Contains(strings.ToUpper(col.DBType), "BINARY") {
+		return fmt.Sprintf("<blob %d B>", len(raw)), false
+	}
+	return string(raw), false
+}
+
+// splitRow decodes a Page row from the interim '\t'-joined encoding
+// (see internal/ui/theme/fake.go and the contract changelog in plans.md).
+func splitRow(row []byte) []string {
+	return strings.Split(string(row), "\t")
+}
+
+// Layout draws the grid for this frame and routes clicks to p.OnSelect /
+// PendingActivate. It never blocks and lays out only visible rows.
+func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layout.Dimensions {
+	widths := DefaultWidths(p.Columns)
+
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return g.header(gtx, mt, p, widths)
+		}),
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			var seen []rowTag
+			dims := g.list.Layout(gtx, len(p.Rows), func(gtx layout.Context, i int) layout.Dimensions {
+				tag := rowTag(i)
+				seen = append(seen, tag)
+				return g.row(gtx, mt, p, widths, i, tag)
+			})
+			g.handleRowEvents(gtx, p, seen)
+			return dims
+		}),
+	)
+}
+
+func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, widths []unit.Dp) layout.Dimensions {
+	h := gtx.Dp(theme.GridHeaderH)
+	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+
+	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
+	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.Surface)
+
+	x := 0
+	for i, col := range p.Columns {
+		if i >= len(widths) || x >= gtx.Constraints.Max.X {
+			break // clip-at-column-edge: never lay out off-screen columns
+		}
+		wpx := min(gtx.Dp(widths[i]), gtx.Constraints.Max.X-x)
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: col.Name, face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextDim, w: wpx, h: h,
+		})
+		x += wpx
+	}
+	stack.Pop()
+	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+}
+
+func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths []unit.Dp, i int, tag rowTag) layout.Dimensions {
+	h := gtx.Dp(theme.GridRowH)
+	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+
+	selected := i == p.Selected
+
+	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
+	bg := colorTransparent
+	if selected {
+		bg = accent18
+		paintRect(gtx, image.Pt(gtx.Dp(2), h), theme.Accent) // 2px left edge bar
+	}
+	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), bg)
+
+	cells := splitRow(p.Rows[i])
+	x := 0
+	for c := range widths {
+		if c >= len(p.Columns) || x >= gtx.Constraints.Max.X {
+			break
+		}
+		col := p.Columns[c]
+		wpx := min(gtx.Dp(widths[c]), gtx.Constraints.Max.X-x)
+		raw := []byte(nil)
+		if c < len(cells) {
+			raw = []byte(cells[c])
+		}
+		opts := labelOpts{
+			face: theme.FaceMono, size: theme.SizeMono,
+			color: theme.Text, w: wpx, h: h,
+		}
+		if txt, isNull := FormatCell(col, raw); isNull {
+			opts.txt, opts.color, opts.italic = txt, theme.TextFaint, true
+		} else {
+			opts.txt = txt
+		}
+		drawClippedLabel(gtx, mt, opts)
+		x += wpx
+	}
+
+	// Input target: press = select, double-press = activate (row detail later).
+	event.Op(gtx.Ops, tag)
+	pointer.CursorPointer.Add(gtx.Ops)
+	stack.Pop()
+
+	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+}
+
+// handleRowEvents processes press events for rows visible this frame.
+func (g *Grid) handleRowEvents(gtx layout.Context, p GridProps, seen []rowTag) {
+	now := gtx.Now
+	for _, tag := range seen {
+		for {
+			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+			if !ok {
+				break
+			}
+			e, isPointer := ev.(pointer.Event)
+			if !isPointer || e.Kind != pointer.Press {
+				continue
+			}
+			i := int(tag)
+			if p.OnSelect != nil {
+				p.OnSelect(i)
+			}
+			if now.Sub(g.lastPress) <= doubleClickWindow && g.lastPressRow == i {
+				g.PendingActivate = i
+				g.lastPress = time.Time{}
+			} else {
+				g.lastPress = now
+				g.lastPressRow = i
+			}
+		}
+	}
+}
