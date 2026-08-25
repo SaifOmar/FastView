@@ -7,9 +7,12 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"fastview/internal/db"
 )
 
 // pingTimeout bounds how long Open waits for the database to respond.
@@ -18,10 +21,11 @@ const pingTimeout = 3 * time.Second
 // Conn is a read-only SQLite connection. It is safe for one logical
 // reader; access is serialized internally because modernc.org/sqlite
 // is happiest with a single connection per read-only handle (plans §3.4).
-// Catalog/Page/Count arrive in P1-B2/P1-B3; until then Conn does not
-// yet satisfy db.Conn.
 type Conn struct {
 	sq *sql.DB
+
+	colsMu    sync.Mutex
+	colsCache map[string][]db.Column // per-table column cache for page validation
 }
 
 // Open opens path strictly read-only (DSN per D5:
@@ -45,8 +49,10 @@ func Open(ctx context.Context, path string) (*Conn, error) {
 		_ = sq.Close()
 		return nil, fmt.Errorf("sqlite open %s: %w", path, err)
 	}
-	return &Conn{sq: sq}, nil
+	return &Conn{sq: sq, colsCache: make(map[string][]db.Column)}, nil
 }
+
+var _ db.Conn = (*Conn)(nil)
 
 // Close releases the underlying handle.
 func (c *Conn) Close() error {

@@ -34,9 +34,9 @@ func (f *countingFetcher) fetch(ctx context.Context, q PageQuery) (*Page, error)
 	if n == 0 {
 		n = 1
 	}
-	rows := make([][]byte, n)
+	rows := make([][][]byte, n)
 	for i := range rows {
-		rows[i] = []byte{byte(q.Offset + i)}
+		rows[i] = [][]byte{{byte(q.Offset + i)}}
 	}
 	return &Page{Offset: q.Offset, Rows: rows}, nil
 }
@@ -77,7 +77,7 @@ func TestRowCacheHitMiss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if len(p1.Rows) == 0 || p1.Rows[0][0] != 0 {
+	if len(p1.Rows) == 0 || p1.Rows[0][0][0] != 0 {
 		t.Fatalf("unexpected first page %+v", p1)
 	}
 	settle(t, c)
