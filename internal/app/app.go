@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"errors"
+	"image/color"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"fastview/internal/db"
 	"fastview/internal/db/sqlite"
 	"fastview/internal/ui"
+	"fastview/internal/ui/theme"
 )
 
 const (
@@ -55,7 +57,7 @@ type App struct {
 func New(win *gioapp.Window, openArg string) *App {
 	a := &App{
 		win:       win,
-		th:        material.NewTheme(),
+		th:        newTheme(),
 		actions:   make(chan func(), 32),
 		recents:   &Recents{},
 		grid:      ui.NewGrid(),
@@ -72,6 +74,16 @@ func New(win *gioapp.Window, openArg string) *App {
 	}
 	a.cache = db.NewRowCache(a.fetchPage, 64)
 	return a
+}
+
+// newTheme builds the material theme with FastView's Hermes-aligned palette
+// so stock widgets (buttons, editors) match the custom-painted chrome.
+func newTheme() *material.Theme {
+	th := material.NewTheme()
+	th.Palette.ContrastBg = color.NRGBA(theme.SurfaceHi)
+	th.Palette.ContrastFg = color.NRGBA(theme.Text)
+	th.Palette.Fg = color.NRGBA(theme.Text)
+	return th
 }
 
 // fetchPage routes cache misses to the current connection.

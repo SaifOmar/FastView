@@ -16,7 +16,6 @@ import (
 	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"fastview/internal/db"
 	"fastview/internal/ui"
@@ -104,12 +103,41 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		a.exportCSV()
 	}
 	return layout.UniformInset(theme.Sp12).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		btn := func(c *widget.Clickable, label string) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				h := gtx.Dp(unit.Dp(28))
+				gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+				bg := theme.SurfaceHi
+				if c.Hovered() {
+					bg = theme.Border
+				}
+				stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+				fillRect(gtx, bg)
+				stack.Pop()
+				inset := layout.UniformInset(theme.Sp4)
+				return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return ui.CenteredLabel(gtx, a.th, label, h)
+					})
+					return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+				})
+			}
+		}
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(material.Button(a.th, &a.w.btnOpen, "Open…").Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Max.X = gtx.Dp(unit.Dp(90))
+				return btn(&a.w.btnOpen, "Open…")(gtx)
+			}),
 			layout.Rigid(gap(theme.Sp8)),
-			layout.Rigid(material.Button(a.th, &a.w.btnExport, "Export CSV").Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Max.X = gtx.Dp(unit.Dp(120))
+				return btn(&a.w.btnExport, "Export CSV")(gtx)
+			}),
 			layout.Rigid(gap(theme.Sp8)),
-			layout.Rigid(material.Button(a.th, &a.w.btnRefresh, "Refresh").Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Max.X = gtx.Dp(unit.Dp(100))
+				return btn(&a.w.btnRefresh, "Refresh")(gtx)
+			}),
 		)
 	})
 }

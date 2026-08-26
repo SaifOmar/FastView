@@ -147,6 +147,26 @@ func (g *InlineGroupError) Layout(gtx layout.Context, mt *material.Theme) layout
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
 
+// CenteredLabel draws a single-line label centered in (w,h) at Text color.
+// Used by toolbar buttons and other flat chrome.
+func CenteredLabel(gtx layout.Context, mt *material.Theme, txt string, h int) layout.Dimensions {
+	macro := op.Record(gtx.Ops)
+	cgtx := gtx
+	cgtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+	l := material.Body2(mt, txt)
+	l.TextSize = theme.SizeBody
+	l.Color = theme.Text
+	l.MaxLines = 1
+	l.Layout(cgtx)
+	call := macro.Stop()
+	w, hh := gtx.Constraints.Max.X, h
+	// measure: re-record to get real size is overkill; center via offset using text size approximation
+	stack := op.Offset(image.Pt(0, (hh-int(theme.SizeBody))/2)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	stack.Pop()
+	return layout.Dimensions{Size: image.Pt(w, hh)}
+}
+
 func centerLabel(gtx layout.Context, mt *material.Theme, o labelOpts) layout.Dimensions {
 	x := (gtx.Constraints.Max.X - o.w) / 2
 	if x < 0 {
