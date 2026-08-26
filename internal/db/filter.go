@@ -27,6 +27,12 @@ func FilterOp(tok string) bool {
 	return false
 }
 
+// ValidateFilterFor adapts db.ValidateFilter to the State.SetFilter callback
+// signature (table is unused for sqlite — columns are the whitelist).
+func ValidateFilterFor(table string, cols []Column, fragment string) error {
+	return ValidateFilter(fragment, cols)
+}
+
 // ValidateFilter enforces the D6 filter contract. Empty fragment means
 // no filter. See package comment for the policy.
 func ValidateFilter(fragment string, cols []Column) error {

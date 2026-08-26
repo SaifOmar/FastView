@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"os"
 
 	"gioui.org/font"
@@ -15,6 +16,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -110,8 +112,13 @@ func (c *Connect) Layout(gtx layout.Context, mt *material.Theme, p ConnectProps)
 
 	center := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
 
+	// Quiet eyebrow + title: the path editor is the hero, not the heading.
 	drawClippedLabel(gtx, mt, labelOpts{
-		txt: "Open SQLite database", face: theme.FaceTitle, size: theme.SizeTitle,
+		txt: "FASTVIEW", face: font.Font{}, size: theme.SizeCaption,
+		color: theme.Accent, w: cardW, h: gtx.Dp(theme.SidebarItemH),
+	})
+	drawClippedLabel(gtx, mt, labelOpts{
+		txt: "Open a SQLite database", face: theme.FaceTitle, size: theme.SizeTitle,
 		color: theme.Text, w: cardW, h: gtx.Dp(theme.GridHeaderH),
 	})
 
@@ -119,6 +126,19 @@ func (c *Connect) Layout(gtx layout.Context, mt *material.Theme, p ConnectProps)
 	op.Offset(image.Pt(0, editorH)).Add(gtx.Ops)
 	boxStack := clip.UniformRRect(image.Rectangle{Max: image.Pt(cardW, editorH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 	paintRect(gtx, image.Pt(cardW, editorH), theme.Bg)
+	// Accent border when the editor holds a valid path — the field itself
+	// signals readiness.
+	borderCol := theme.Border
+	if c.editor.Text() != "" && c.errMsg == "" {
+		borderCol = theme.Accent
+	} else if c.errMsg != "" {
+		borderCol = theme.Error
+	}
+	borderPath := clip.UniformRRect(image.Rectangle{Max: image.Pt(cardW, editorH)}, gtx.Dp(theme.Radius)).Path(gtx.Ops)
+	borderStroke := clip.Stroke{Path: borderPath, Width: float32(gtx.Dp(unit.Dp(1)))}.Op().Push(gtx.Ops)
+	paint.ColorOp{Color: borderCol}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	borderStroke.Pop()
 	op.Offset(image.Pt(gtx.Dp(unit.Dp(8)), (editorH-gtx.Sp(theme.SizeBody))/2)).Add(gtx.Ops)
 	material.Editor(mt, &c.editor, "/path/to/database.db").Layout(gtx)
 	boxStack.Pop()
@@ -133,6 +153,20 @@ func (c *Connect) Layout(gtx layout.Context, mt *material.Theme, p ConnectProps)
 	}
 
 	y0 := msgY + gtx.Dp(theme.SidebarItemH)
+	op.Offset(image.Pt(0, y0)).Add(gtx.Ops)
+	drawClippedLabel(gtx, mt, labelOpts{
+		txt: "Recent", face: font.Font{}, size: theme.SizeCaption,
+		color: theme.TextFaint, w: cardW, h: gtx.Dp(theme.SidebarItemH),
+	})
+	y0 += gtx.Dp(theme.SidebarItemH)
+	if len(p.Recents) == 0 {
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt:  "Nothing here yet — paste a path above to get started.",
+			face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextFaint, w: cardW, h: gtx.Dp(theme.SidebarItemH),
+		})
+		y0 += gtx.Dp(theme.SidebarItemH)
+	}
 	for _, r := range p.Recents {
 		op.Offset(image.Pt(0, y0)).Add(gtx.Ops)
 		y0 += c.recentRow(gtx, mt, r, p)
@@ -141,9 +175,12 @@ func (c *Connect) Layout(gtx layout.Context, mt *material.Theme, p ConnectProps)
 	btnW, btnH := gtx.Dp(unit.Dp(120)), gtx.Dp(theme.SidebarItemH)*2
 	op.Offset(image.Pt(0, y0+gtx.Dp(theme.SidebarItemH))).Add(gtx.Ops)
 	enabled := c.editor.Text() != "" && c.errMsg == ""
-	bg, labelColor := theme.Border, theme.TextFaint // disabled look
+	bg, labelColor := color.NRGBA{}, theme.TextFaint
 	if enabled {
-		bg, labelColor = theme.Accent, theme.Bg
+		bg = theme.Accent
+		labelColor = theme.Bg
+	} else {
+		bg = theme.SurfaceHi
 	}
 	c.open.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
@@ -180,14 +217,27 @@ func (c *Connect) recentRow(gtx layout.Context, mt *material.Theme, r RecentEntr
 	event.Op(gtx.Ops, tag)
 	pointer.CursorPointer.Add(gtx.Ops)
 	pressed := false
+	hovered := false
 	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press | pointer.Enter | pointer.Leave})
 		if !ok {
 			break
 		}
-		if e, isP := ev.(pointer.Event); isP && e.Kind == pointer.Press {
+		e, isP := ev.(pointer.Event)
+		if !isP {
+			continue
+		}
+		switch e.Kind {
+		case pointer.Enter:
+			hovered = true
+		case pointer.Leave:
+			hovered = false
+		case pointer.Press:
 			pressed = true
 		}
+	}
+	if hovered {
+		paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.SurfaceHi)
 	}
 
 	drawClippedLabel(gtx, mt, labelOpts{

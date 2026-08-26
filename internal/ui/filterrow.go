@@ -25,7 +25,8 @@ const filterPlaceholder = "WHERE fragment — e.g. price > 10 AND name LIKE 'a%'
 
 // FilterRowProps carries per-frame state from the shell.
 type FilterRowProps struct {
-	Invalid bool // last applied fragment was rejected by the db layer
+	Invalid bool   // last applied fragment was rejected
+	ErrMsg  string // inline rejection reason shown right of the editor
 }
 
 // FilterRow holds the editor and interaction state.
@@ -35,7 +36,15 @@ type FilterRow struct {
 	clearTag struct{}
 
 	applied string // last fragment passed to OnFilter (Esc reverts to it)
+	Invalid bool   // set by SetInvalid; cleared by ClearInvalid/Esc/clear
+	ErrMsg  string
 }
+
+// SetInvalid marks the row as showing a rejected fragment with reason msg.
+func (f *FilterRow) SetInvalid(msg string) { f.Invalid, f.ErrMsg = true, msg }
+
+// ClearInvalid resets the invalid flag after a successful apply.
+func (f *FilterRow) ClearInvalid() { f.Invalid, f.ErrMsg = false, "" }
 
 func NewFilterRow() *FilterRow {
 	f := &FilterRow{}
@@ -96,6 +105,18 @@ func (f *FilterRow) Layout(gtx layout.Context, mt *material.Theme, p FilterRowPr
 	}
 	clearStack.Pop()
 
+	// Inline rejection reason, right of the ✕ (keeps the grid untouched).
+	if p.Invalid && p.ErrMsg != "" {
+		op.Offset(image.Pt(textW+btnW+gtx.Dp(unit.Dp(8)), 0)).Add(gtx.Ops)
+		w := gtx.Constraints.Max.X - textW - btnW - gtx.Dp(unit.Dp(12))
+		if w > 40 {
+			drawClippedLabel(gtx, mt, labelOpts{
+				txt: TruncateMiddle(p.ErrMsg, 60), face: font.Font{}, size: theme.SizeCaption,
+				color: theme.Error, w: w, h: h,
+			})
+		}
+	}
+
 	// Events: Enter submits, Esc reverts+clears, ✕ clears.
 	for {
 		ev, ok := f.editor.Update(gtx)
@@ -115,6 +136,7 @@ func (f *FilterRow) Layout(gtx layout.Context, mt *material.Theme, p FilterRowPr
 		_ = ev
 		f.editor.SetText("")
 		f.applied = ""
+		f.ClearInvalid()
 	}
 	for {
 		_, ok := gtx.Event(pointer.Filter{Target: &f.clearTag, Kinds: pointer.Press})
@@ -123,6 +145,7 @@ func (f *FilterRow) Layout(gtx layout.Context, mt *material.Theme, p FilterRowPr
 		}
 		f.editor.SetText("")
 		f.applied = ""
+		f.ClearInvalid()
 	}
 
 	stack.Pop()

@@ -145,13 +145,20 @@ func (s *State) SetSort(col string, dir db.SortDir) int {
 }
 
 // SetFilter re-issues the active stream with a new WHERE fragment.
-func (s *State) SetFilter(fragment string) int {
+// On error, the previous filter and rows are kept so a typo never wipes
+// the view; returns the generation plus the validation error (nil = applied).
+func (s *State) SetFilter(fragment string, validate func(table string, cols []db.Column, filter string) error) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if validate != nil && s.hasSel {
+		if err := validate(nodeKey(s.selNode), s.selNode.Columns, fragment); err != nil {
+			return s.gen, err
+		}
+	}
 	s.cancelScopeLocked()
 	s.filter = fragment
 	s.resetStreamLocked()
-	return s.gen
+	return s.gen, nil
 }
 
 // Refresh invalidates loaded data but keeps all stream parameters.

@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/color"
 	"strconv"
-	"strings"
 
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -94,6 +93,9 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	}
 	for a.w.btnRefresh.Clicked(gtx) {
 		snap := a.state.Snapshot()
+		if !snap.Connected || !snap.HasSel {
+			continue // nothing loaded yet — Refresh is a no-op, not an error
+		}
 		a.cache.InvalidateConn(snap.ConnID)
 		gen := a.state.Refresh()
 		snap = a.state.Snapshot()
@@ -226,10 +228,19 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 
 func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
+		invalid := a.filterRow.Invalid
+		errMsg := a.filterRow.ErrMsg
 		return a.filterRow.Layout(gtx, a.th, ui.FilterRowProps{
-			Invalid: snap.LoadErr != "" && snap.HasSel && strings.Contains(snap.LoadErr, "filter"),
+			Invalid: invalid,
+			ErrMsg:  errMsg,
 		}, func(fragment string) {
-			gen := a.state.SetFilter(fragment)
+			gen, err := a.state.SetFilter(fragment, db.ValidateFilterFor)
+			if err != nil {
+				a.filterRow.SetInvalid(err.Error())
+				a.win.Invalidate()
+				return // keep the previous filter and loaded rows
+			}
+			a.filterRow.ClearInvalid()
 			a.restartStreamGen(gen)
 		})
 	}

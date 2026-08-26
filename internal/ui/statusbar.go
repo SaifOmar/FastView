@@ -12,6 +12,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
@@ -97,7 +98,9 @@ func (s *Statusbar) pill(gtx layout.Context, mt *material.Theme, p StatusbarProp
 	if p.Connected {
 		dotColor = theme.Ok
 	}
-	paintRect(gtx, image.Pt(dot, dot), dotColor)
+	// Round status dot, not a square.
+	dotPath := clip.Ellipse{Max: image.Point{X: dot, Y: dot}}.Op(gtx.Ops)
+	paint.FillShape(gtx.Ops, dotColor, dotPath)
 	dotStack.Pop()
 
 	op.Offset(image.Pt(pad+dot+gap, 0)).Add(gtx.Ops)

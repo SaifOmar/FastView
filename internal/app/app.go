@@ -181,6 +181,17 @@ func (a *App) postConnErr(err error) {
 		a.statusbar.ShowMessage(msg, true)
 		a.win.Invalidate()
 	})
+	a.scheduleMessageFadeInvalidate()
+}
+
+// scheduleMessageFadeInvalidate forces a repaint just after the statusbar
+// message finishes its hold+fade window, so the fade completes even if no
+// other frame happens. Without it the message lingers on screen forever.
+func (a *App) scheduleMessageFadeInvalidate() {
+	go func() {
+		time.Sleep(6*time.Second + 300*time.Millisecond)
+		a.win.Invalidate()
+	}()
 }
 
 // loadPages fetches pages of the active stream sequentially until short page,

@@ -62,4 +62,5 @@ func (a *App) postMsg(msg string, isErr bool) {
 		a.statusbar.ShowMessage(msg, isErr)
 		a.win.Invalidate()
 	})
+	a.scheduleMessageFadeInvalidate()
 }
