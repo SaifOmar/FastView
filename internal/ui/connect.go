@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"os"
 
 	"gioui.org/font"
@@ -16,7 +15,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
-	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -50,6 +48,7 @@ type Connect struct {
 func NewConnect() *Connect {
 	c := &Connect{}
 	c.editor.SingleLine = true
+	c.editor.Submit = true // Enter submits (handled via SubmitEvent)
 	return c
 }
 
@@ -105,99 +104,128 @@ func (c *Connect) Layout(gtx layout.Context, mt *material.Theme, p ConnectProps)
 			c.submit(p, sub.Text)
 		}
 	}
-
-	cardW := min(gtx.Constraints.Max.X-gtx.Dp(unit.Dp(32)), gtx.Dp(unit.Dp(480)))
-	x := max((gtx.Constraints.Max.X-cardW)/2, 0)
-	y := gtx.Constraints.Max.Y / 5
-
-	center := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
-
-	// Quiet eyebrow + title: the path editor is the hero, not the heading.
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt: "FASTVIEW", face: font.Font{}, size: theme.SizeCaption,
-		color: theme.Accent, w: cardW, h: gtx.Dp(theme.SidebarItemH),
-	})
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt: "Open a SQLite database", face: theme.FaceTitle, size: theme.SizeTitle,
-		color: theme.Text, w: cardW, h: gtx.Dp(theme.GridHeaderH),
-	})
-
-	editorH := gtx.Dp(theme.SidebarItemH) * 2
-	op.Offset(image.Pt(0, editorH)).Add(gtx.Ops)
-	boxStack := clip.UniformRRect(image.Rectangle{Max: image.Pt(cardW, editorH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
-	paintRect(gtx, image.Pt(cardW, editorH), theme.Bg)
-	// Accent border when the editor holds a valid path — the field itself
-	// signals readiness.
-	borderCol := theme.Border
-	if c.editor.Text() != "" && c.errMsg == "" {
-		borderCol = theme.Accent
-	} else if c.errMsg != "" {
-		borderCol = theme.Error
-	}
-	borderPath := clip.UniformRRect(image.Rectangle{Max: image.Pt(cardW, editorH)}, gtx.Dp(theme.Radius)).Path(gtx.Ops)
-	borderStroke := clip.Stroke{Path: borderPath, Width: float32(gtx.Dp(unit.Dp(1)))}.Op().Push(gtx.Ops)
-	paint.ColorOp{Color: borderCol}.Add(gtx.Ops)
-	paint.PaintOp{}.Add(gtx.Ops)
-	borderStroke.Pop()
-	op.Offset(image.Pt(gtx.Dp(unit.Dp(8)), (editorH-gtx.Sp(theme.SizeBody))/2)).Add(gtx.Ops)
-	material.Editor(mt, &c.editor, "/path/to/database.db").Layout(gtx)
-	boxStack.Pop()
-
-	msgY := editorH + gtx.Dp(theme.SidebarItemH)/2
-	if c.errMsg != "" {
-		op.Offset(image.Pt(0, msgY)).Add(gtx.Ops)
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: TruncateMiddle(c.errMsg, 60), face: font.Font{}, size: theme.SizeCaption,
-			color: theme.Error, w: cardW, h: gtx.Dp(theme.SidebarItemH),
-		})
-	}
-
-	y0 := msgY + gtx.Dp(theme.SidebarItemH)
-	op.Offset(image.Pt(0, y0)).Add(gtx.Ops)
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt: "Recent", face: font.Font{}, size: theme.SizeCaption,
-		color: theme.TextFaint, w: cardW, h: gtx.Dp(theme.SidebarItemH),
-	})
-	y0 += gtx.Dp(theme.SidebarItemH)
-	if len(p.Recents) == 0 {
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt:  "Nothing here yet — paste a path above to get started.",
-			face: font.Font{}, size: theme.SizeCaption,
-			color: theme.TextFaint, w: cardW, h: gtx.Dp(theme.SidebarItemH),
-		})
-		y0 += gtx.Dp(theme.SidebarItemH)
-	}
-	for _, r := range p.Recents {
-		op.Offset(image.Pt(0, y0)).Add(gtx.Ops)
-		y0 += c.recentRow(gtx, mt, r, p)
-	}
-
-	btnW, btnH := gtx.Dp(unit.Dp(120)), gtx.Dp(theme.SidebarItemH)*2
-	op.Offset(image.Pt(0, y0+gtx.Dp(theme.SidebarItemH))).Add(gtx.Ops)
-	enabled := c.editor.Text() != "" && c.errMsg == ""
-	bg, labelColor := color.NRGBA{}, theme.TextFaint
-	if enabled {
-		bg = theme.Accent
-		labelColor = theme.Bg
-	} else {
-		bg = theme.SurfaceHi
-	}
-	c.open.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
-		paintRect(gtx, image.Pt(btnW, btnH), bg)
-		stack.Pop()
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: "Open", face: font.Font{}, size: theme.SizeBody,
-			color: labelColor, w: btnW, h: btnH,
-		})
-		return layout.Dimensions{Size: image.Pt(btnW, btnH)}
-	})
 	if _, clicked := c.open.Update(gtx); clicked {
 		c.submit(p, c.editor.Text())
 	}
 
+	maxX, maxY := gtx.Constraints.Max.X, gtx.Constraints.Max.Y
+	cardW := min(maxX-gtx.Dp(unit.Dp(32)), gtx.Dp(unit.Dp(480)))
+	side := max((maxX-cardW)/2, 0)
+
+	// Record the card at a local origin so the finished height is known,
+	// then center the whole card vertically (ui.md §4.3: cards centered).
+	macro := op.Record(gtx.Ops)
+	h := c.layoutCard(gtx, mt, p, cardW)
+	call := macro.Stop()
+
+	top := max((maxY-h)/2, gtx.Dp(theme.Sp24))
+	center := op.Offset(image.Pt(side, top)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
 	center.Pop()
+
 	return layout.Dimensions{Size: gtx.Constraints.Max}
+}
+
+// layoutCard draws the connect card at the current transform and returns its
+// height. Elements are anchored via push/pop so the label helper's x-advance
+// can never drift the stack off-card.
+func (c *Connect) layoutCard(gtx layout.Context, mt *material.Theme, p ConnectProps, cardW int) int {
+	seg := func(y int, fn func()) {
+		t := op.Offset(image.Pt(0, y)).Push(gtx.Ops)
+		fn()
+		t.Pop()
+	}
+	fullLabel := func(txt string, face font.Font, size unit.Sp, col colorNRGBA, h int) {
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: txt, face: face, size: size, color: col, w: cardW, h: h,
+		})
+	}
+
+	y := 0
+
+	// Quiet eyebrow + title: the path editor is the hero, not the heading.
+	seg(y, func() { fullLabel("FASTVIEW", font.Font{}, theme.SizeCaption, theme.Accent, gtx.Dp(theme.Sp16)) })
+	y += gtx.Dp(theme.Sp16)
+	seg(y, func() {
+		fullLabel("Open a SQLite database", theme.FaceTitle, theme.SizeTitle, theme.Text, gtx.Dp(theme.Sp24))
+	})
+	y += gtx.Dp(theme.Sp24) + gtx.Dp(theme.Sp16)
+
+	editorH := gtx.Dp(theme.SidebarItemH) * 2
+	seg(y, func() { c.pathField(gtx, mt, cardW, editorH) })
+	y += editorH + gtx.Dp(theme.Sp8)
+
+	if c.errMsg != "" {
+		msg := TruncateMiddle(c.errMsg, 60)
+		seg(y, func() { fullLabel(msg, font.Font{}, theme.SizeCaption, theme.Error, gtx.Dp(theme.Sp16)) })
+		y += gtx.Dp(theme.Sp16)
+	}
+
+	y += gtx.Dp(theme.Sp16)
+	seg(y, func() { fullLabel("Recent", font.Font{}, theme.SizeCaption, theme.TextFaint, gtx.Dp(theme.Sp16)) })
+	y += gtx.Dp(theme.Sp16)
+
+	if len(p.Recents) == 0 {
+		seg(y, func() {
+			fullLabel("Nothing here yet — paste a path above to get started.",
+				font.Font{}, theme.SizeCaption, theme.TextFaint, gtx.Dp(theme.SidebarItemH))
+		})
+		y += gtx.Dp(theme.SidebarItemH)
+	}
+	for _, r := range p.Recents {
+		row := r
+		seg(y, func() { c.recentRow(gtx, mt, row, p, cardW) })
+		y += gtx.Dp(theme.SidebarItemH)
+	}
+
+	btnW := gtx.Dp(unit.Dp(120))
+	btnH := gtx.Dp(theme.SidebarItemH) * 2
+	y += gtx.Dp(theme.Sp16)
+	btnY := y
+	enabled := c.editor.Text() != "" && c.errMsg == ""
+	bg, labelColor := theme.SurfaceHi, theme.TextFaint
+	if enabled {
+		bg, labelColor = theme.Accent, theme.Bg
+	}
+	seg(btnY, func() {
+		c.open.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+			paintRect(gtx, image.Pt(btnW, btnH), bg)
+			stack.Pop()
+			drawCenteredLabel(gtx, mt, labelOpts{
+				txt: "Open", face: font.Font{}, size: theme.SizeBody,
+				color: labelColor, w: btnW, h: btnH,
+			})
+			return layout.Dimensions{Size: image.Pt(btnW, btnH)}
+		})
+	})
+
+	return btnY + btnH
+}
+
+// pathField is the hero input: Surface fill (visible on Bg), 1px border that
+// signals state — Error when invalid, Accent when focused or ready — and a
+// mono body-size editor vertically centered in the field.
+func (c *Connect) pathField(gtx layout.Context, mt *material.Theme, w, h int) {
+	stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+	paintRect(gtx, image.Pt(w, h), theme.Surface)
+	stack.Pop()
+
+	borderCol := theme.Border
+	switch {
+	case c.errMsg != "":
+		borderCol = theme.Error
+	case gtx.Focused(&c.editor), c.editor.Text() != "":
+		borderCol = theme.Accent
+	}
+	strokeRRect(gtx, w, h, gtx.Dp(theme.Radius), borderCol)
+
+	ed := material.Editor(mt, &c.editor, "/path/to/database.db")
+	ed.Font = theme.FaceMono
+	ed.TextSize = theme.SizeBody
+	t := op.Offset(image.Pt(gtx.Dp(theme.Sp12), (h-gtx.Sp(theme.SizeBody))/2)).Push(gtx.Ops)
+	ed.Layout(gtx)
+	t.Pop()
 }
 
 // submit fires OnOpen only when gating passes (non-empty, valid).
@@ -208,10 +236,10 @@ func (c *Connect) submit(p ConnectProps, text string) {
 	p.OnOpen(text)
 }
 
-func (c *Connect) recentRow(gtx layout.Context, mt *material.Theme, r RecentEntry, p ConnectProps) int {
+func (c *Connect) recentRow(gtx layout.Context, mt *material.Theme, r RecentEntry, p ConnectProps, rowW int) int {
 	h := gtx.Dp(theme.SidebarItemH)
-	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
-	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
+	gtx.Constraints = layout.Exact(image.Pt(rowW, h))
+	stack := clip.Rect{Max: image.Pt(rowW, h)}.Push(gtx.Ops)
 
 	tag := recentTag(r.Path)
 	event.Op(gtx.Ops, tag)
@@ -236,19 +264,29 @@ func (c *Connect) recentRow(gtx layout.Context, mt *material.Theme, r RecentEntr
 			pressed = true
 		}
 	}
-	if hovered {
-		paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.SurfaceHi)
+	if hovered || pressed {
+		paintRect(gtx, image.Pt(rowW, h), theme.SurfaceHi)
 	}
 
+	// Mono path left (aligned with the field's 12px inset), kind badge pinned
+	// to the right edge with an 8px gutter.
+	padL := gtx.Dp(theme.Sp12)
+	gutter := gtx.Dp(theme.Sp8)
+	kindW := gtx.Dp(unit.Dp(52))
+	pathW := rowW - padL - gutter - gtx.Dp(theme.Sp12) - kindW
+
+	lp := op.Offset(image.Pt(padL, 0)).Push(gtx.Ops)
 	drawClippedLabel(gtx, mt, labelOpts{
 		txt: r.Path, face: theme.FaceMono, size: theme.SizeCaption,
-		color: theme.TextDim, w: gtx.Constraints.Max.X - gtx.Dp(unit.Dp(64)), h: h,
+		color: theme.TextDim, w: pathW, h: h,
 	})
-	op.Offset(image.Pt(gtx.Constraints.Max.X-gtx.Dp(unit.Dp(60)), 0)).Add(gtx.Ops)
+	lp.Pop()
+	kp := op.Offset(image.Pt(rowW-gutter-kindW, 0)).Push(gtx.Ops)
 	drawClippedLabel(gtx, mt, labelOpts{
 		txt: r.Kind, face: font.Font{}, size: theme.SizeCaption,
-		color: theme.TextFaint, w: gtx.Dp(unit.Dp(56)), h: h,
+		color: theme.TextFaint, w: kindW, h: h,
 	})
+	kp.Pop()
 	stack.Pop()
 
 	if pressed && p.OnSelectRecent != nil {

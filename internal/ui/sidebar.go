@@ -189,22 +189,20 @@ func (s *Sidebar) Layout(gtx layout.Context, mt *material.Theme, p SidebarProps)
 
 func (s *Sidebar) drawRow(gtx layout.Context, mt *material.Theme, p SidebarProps, r sidebarRow, now time.Time) layout.Dimensions {
 	h := gtx.Dp(theme.SidebarItemH)
-	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+	rowW := gtx.Constraints.Max.X
+	gtx.Constraints = layout.Exact(image.Pt(rowW, h))
 
-	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
+	stack := clip.Rect{Max: image.Pt(rowW, h)}.Push(gtx.Ops)
 
 	selected := r.kind == rowItem && r.key == p.Selected
 	bg := colorTransparent
 	if selected || s.hoverKey == r.key {
 		bg = theme.SurfaceHi
 	}
-	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), bg)
+	paintRect(gtx, image.Pt(rowW, h), bg)
 	if selected {
 		paintRect(gtx, image.Pt(gtx.Dp(2), h), theme.Accent)
 	}
-
-	indent := gtx.Dp(unit.Dp(8)) * r.depth
-	op.Offset(image.Pt(indent, 0)).Add(gtx.Ops)
 
 	face := font.Font{}
 	size := theme.SizeBody
@@ -221,35 +219,54 @@ func (s *Sidebar) drawRow(gtx layout.Context, mt *material.Theme, p SidebarProps
 	if r.spinner {
 		txt = SpinnerChar(now) + " " + r.label
 	}
-	if r.dim != "" {
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: r.dim, face: face, size: size, color: theme.TextFaint,
-			w: gtx.Dp(unit.Dp(200)), h: h,
-		})
+
+	// Right zone: EstRows hint (52px + 12px gap) when present, else the
+	// plain 48px reserve.
+	reserve := gtx.Dp(unit.Dp(48))
+	if r.right != "" {
+		reserve = gtx.Dp(unit.Dp(72))
+	}
+	avail := rowW - gtx.Dp(theme.Sp8)*r.depth - reserve
+	if avail < gtx.Dp(theme.Sp24) {
+		avail = gtx.Dp(theme.Sp24)
 	}
 
-	w := gtx.Constraints.Max.X - indent - gtx.Dp(unit.Dp(48))
-	if w < 40 {
-		w = 40
+	in := op.Offset(image.Pt(gtx.Dp(theme.Sp8)*r.depth, 0)).Push(gtx.Ops)
+	if r.dim != "" {
+		// Schema prefix takes its measured width (+4px gap), not a fixed
+		// column, so names align right after it.
+		dimOpts := labelOpts{
+			txt: r.dim, face: face, size: size,
+			color: theme.TextFaint, w: avail, h: h,
+		}
+		dw := measureLabel(gtx, mt, dimOpts) + gtx.Dp(theme.Sp4)
+		if dw > avail-gtx.Dp(theme.Sp24) {
+			dw = avail / 2
+		}
+		dimOpts.w = dw
+		drawClippedLabel(gtx, mt, dimOpts)
+		avail -= dw
 	}
 	drawClippedLabel(gtx, mt, labelOpts{
-		txt: txt, face: face, size: size, color: color, w: w, h: h,
+		txt: txt, face: face, size: size, color: color, w: avail, h: h,
 	})
+	in.Pop()
 
 	// Right-aligned faint EstRows hint.
 	if r.right != "" {
-		op.Offset(image.Pt(w-gtx.Dp(unit.Dp(56)), 0)).Add(gtx.Ops)
+		hint := op.Offset(image.Pt(rowW-gtx.Dp(unit.Dp(60)), 0)).Push(gtx.Ops)
 		drawClippedLabel(gtx, mt, labelOpts{
 			txt: r.right, face: font.Font{}, size: theme.SizeCaption,
 			color: theme.TextFaint, w: gtx.Dp(unit.Dp(52)), h: h,
 		})
+		hint.Pop()
 	}
 
 	event.Op(gtx.Ops, r.key)
 	pointer.CursorPointer.Add(gtx.Ops)
 	stack.Pop()
 
-	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+	return layout.Dimensions{Size: image.Pt(rowW, h)}
 }
 
 func (s *Sidebar) handleEvents(gtx layout.Context, p SidebarProps, rows []sidebarRow, seen []string) {

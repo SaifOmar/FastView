@@ -123,26 +123,50 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 	x := max((gtx.Constraints.Max.X-cardW)/2, 0)
 	center := op.Offset(image.Pt(x, gtx.Constraints.Max.Y/10)).Push(gtx.Ops)
 
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt: "Connect to PostgreSQL", face: theme.FaceTitle, size: theme.SizeTitle,
-		color: theme.Text, w: cardW, h: gtx.Dp(theme.GridHeaderH),
+	// Every element anchors itself with push/pop from the card origin: the
+	// label helper advances the pen by its width, so any uncontained draw
+	// drifts everything after it off-card.
+	at := func(dy int, fn func()) {
+		t := op.Offset(image.Pt(0, dy)).Push(gtx.Ops)
+		fn()
+		t.Pop()
+	}
+
+	at(0, func() {
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: "Connect to PostgreSQL", face: theme.FaceTitle, size: theme.SizeTitle,
+			color: theme.Text, w: cardW, h: gtx.Dp(theme.GridHeaderH),
+		})
 	})
 
-	y := gtx.Dp(theme.SidebarItemH)
+	y := gtx.Dp(theme.SidebarItemH) + gtx.Dp(theme.Sp8)
+	fieldH := gtx.Dp(theme.SidebarItemH)
+	labelW := gtx.Dp(unit.Dp(80))
+	gapPx := gtx.Dp(unit.Dp(8))
+	editorW := cardW - labelW - gapPx - gtx.Dp(unit.Dp(16))
+	editorAtX := labelW + gapPx
 	field := func(label string, e *widget.Editor, placeholder string) {
-		h := gtx.Dp(theme.SidebarItemH)
-		op.Offset(image.Pt(0, y)).Add(gtx.Ops)
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: label, face: font.Font{}, size: theme.SizeCaption,
-			color: theme.TextDim, w: gtx.Dp(unit.Dp(80)), h: h,
+		dy := y
+		at(dy, func() {
+			lb := op.Offset(image.Pt(0, 0)).Push(gtx.Ops)
+			drawClippedLabel(gtx, mt, labelOpts{
+				txt: label, face: font.Font{}, size: theme.SizeCaption,
+				color: theme.TextDim, w: labelW, h: fieldH,
+			})
+			lb.Pop()
+			fx := op.Offset(image.Pt(editorAtX, 0)).Push(gtx.Ops)
+			stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(editorW, fieldH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+			paintRect(gtx, image.Pt(editorW, fieldH), theme.Surface)
+			stack.Pop()
+			strokeRRect(gtx, editorW, fieldH, gtx.Dp(theme.Radius), theme.Border)
+			ed := material.Editor(mt, e, placeholder)
+			ed.TextSize = theme.SizeBody
+			vt := op.Offset(image.Pt(gtx.Dp(theme.Sp8), (fieldH-gtx.Sp(theme.SizeBody))/2)).Push(gtx.Ops)
+			ed.Layout(gtx)
+			vt.Pop()
+			fx.Pop()
 		})
-		op.Offset(image.Pt(gtx.Dp(unit.Dp(88)), 0)).Add(gtx.Ops)
-		w := cardW - gtx.Dp(unit.Dp(96))
-		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
-		paintRect(gtx, image.Pt(w, h), theme.Bg)
-		material.Editor(mt, e, placeholder).Layout(gtx)
-		stack.Pop()
-		y += h + gtx.Dp(unit.Dp(4))
+		y += fieldH + gtx.Dp(theme.Sp4)
 	}
 
 	field("host", &c.host, "localhost")
@@ -152,47 +176,53 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 	field("password", &c.pass, "")
 
 	// SSL mode cycler (MVP dropdown substitute: click cycles the three modes).
-	h := gtx.Dp(theme.SidebarItemH)
-	op.Offset(image.Pt(0, y)).Add(gtx.Ops)
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt: "sslmode", face: font.Font{}, size: theme.SizeCaption,
-		color: theme.TextDim, w: gtx.Dp(unit.Dp(80)), h: h,
-	})
-	op.Offset(image.Pt(gtx.Dp(unit.Dp(88)), 0)).Add(gtx.Ops)
-	modeStack := clip.UniformRRect(image.Rectangle{Max: image.Pt(gtx.Dp(unit.Dp(120)), h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
-	paintRect(gtx, image.Pt(gtx.Dp(unit.Dp(120)), h), theme.SurfaceHi)
-	modeStack.Pop()
-	c.ssl.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		stack := op.Offset(image.Pt(gtx.Dp(unit.Dp(8)), 0)).Push(gtx.Ops)
+	modeW := gtx.Dp(unit.Dp(120))
+	at(y, func() {
+		lb := op.Offset(image.Pt(0, 0)).Push(gtx.Ops)
 		drawClippedLabel(gtx, mt, labelOpts{
-			txt: "▾ " + sslModes[c.sslIdx], face: font.Font{}, size: theme.SizeCaption,
-			color: theme.Text, w: gtx.Dp(unit.Dp(104)), h: h,
+			txt: "sslmode", face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextDim, w: labelW, h: fieldH,
 		})
-		stack.Pop()
-		return layout.Dimensions{Size: image.Pt(gtx.Dp(unit.Dp(120)), h)}
+		lb.Pop()
+		mx := op.Offset(image.Pt(editorAtX, 0)).Push(gtx.Ops)
+		modeStack := clip.UniformRRect(image.Rectangle{Max: image.Pt(modeW, fieldH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+		paintRect(gtx, image.Pt(modeW, fieldH), theme.SurfaceHi)
+		modeStack.Pop()
+		c.ssl.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			stack := op.Offset(image.Pt(gtx.Dp(theme.Sp8), 0)).Push(gtx.Ops)
+			drawClippedLabel(gtx, mt, labelOpts{
+				txt: "▾ " + sslModes[c.sslIdx], face: font.Font{}, size: theme.SizeCaption,
+				color: theme.Text, w: modeW - gtx.Dp(theme.Sp16), h: fieldH,
+			})
+			stack.Pop()
+			return layout.Dimensions{Size: image.Pt(modeW, fieldH)}
+		})
+		if _, clicked := c.ssl.Update(gtx); clicked {
+			c.sslIdx = (c.sslIdx + 1) % len(sslModes)
+		}
+		mx.Pop()
 	})
-	if _, clicked := c.ssl.Update(gtx); clicked {
-		c.sslIdx = (c.sslIdx + 1) % len(sslModes)
-	}
-	y += h
+	y += fieldH
 
 	// Test button + inline result message.
 	btnW, btnH := gtx.Dp(unit.Dp(96)), gtx.Dp(theme.SidebarItemH)*2
-	op.Offset(image.Pt(0, y+gtx.Dp(theme.SidebarItemH))).Add(gtx.Ops)
-	label, bg := "Test", theme.SurfaceHi
-	if c.testBusy {
-		label = "Testing…"
-		bg = theme.Border
-	}
-	c.test.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
-		paintRect(gtx, image.Pt(btnW, btnH), bg)
-		stack.Pop()
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: label, face: font.Font{}, size: theme.SizeBody,
-			color: theme.Text, w: btnW, h: btnH,
+	testY := y + gtx.Dp(theme.Sp8)
+	at(testY, func() {
+		label, bg := "Test", theme.SurfaceHi
+		if c.testBusy {
+			label = "Testing…"
+			bg = theme.Border
+		}
+		c.test.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+			paintRect(gtx, image.Pt(btnW, btnH), bg)
+			stack.Pop()
+			drawCenteredLabel(gtx, mt, labelOpts{
+				txt: label, face: font.Font{}, size: theme.SizeBody,
+				color: theme.Text, w: btnW, h: btnH,
+			})
+			return layout.Dimensions{Size: image.Pt(btnW, btnH)}
 		})
-		return layout.Dimensions{Size: image.Pt(btnW, btnH)}
 	})
 	if _, clicked := c.test.Update(gtx); clicked && !c.testBusy && p.OnTest != nil {
 		if err := c.Form().Validate(); err != nil {
@@ -203,40 +233,42 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 			p.OnTest(c.Form())
 		}
 	}
-
-	msgColor := theme.Ok
-	if !c.testOk {
-		msgColor = theme.Error
-	}
 	if c.testMsg != "" {
-		op.Offset(image.Pt(btnW+gtx.Dp(unit.Dp(12)), 0)).Add(gtx.Ops)
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: TruncateMiddle(c.testMsg, 40), face: font.Font{}, size: theme.SizeCaption,
-			color: msgColor, w: cardW - btnW - gtx.Dp(unit.Dp(20)), h: btnH,
+		msgColor := theme.Ok
+		if !c.testOk {
+			msgColor = theme.Error
+		}
+		at(testY, func() {
+			mx := op.Offset(image.Pt(btnW+gtx.Dp(theme.Sp12), 0)).Push(gtx.Ops)
+			drawClippedLabel(gtx, mt, labelOpts{
+				txt: TruncateMiddle(c.testMsg, 40), face: font.Font{}, size: theme.SizeCaption,
+				color: msgColor, w: cardW - btnW - gtx.Dp(theme.Sp12)*2, h: btnH,
+			})
+			mx.Pop()
 		})
 	}
 
 	// Connect / Cancel button (async UX, P3-C2).
-	y += btnH + gtx.Dp(theme.SidebarItemH)
-	op.Offset(image.Pt(0, y)).Add(gtx.Ops)
-	connW := btnW
-	connH := btnH
-	cLabel, cBg := "Connect", theme.Accent
-	cFg := theme.Bg
-	if c.connBusy {
-		cLabel = SpinnerChar(gtx.Now) + " Connecting… (cancel)"
-		cBg = theme.SurfaceHi
-		cFg = theme.Text
-	}
-	c.connect.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(connW*2, connH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
-		paintRect(gtx, image.Pt(connW*2, connH), cBg)
-		stack.Pop()
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: cLabel, face: font.Font{}, size: theme.SizeBody,
-			color: cFg, w: connW * 2, h: connH,
+	connY := testY + btnH + gtx.Dp(theme.Sp16)
+	at(connY, func() {
+		connW, connH := btnW*2, btnH
+		cLabel, cBg := "Connect", theme.Accent
+		cFg := theme.Bg
+		if c.connBusy {
+			cLabel = SpinnerChar(gtx.Now) + " Connecting… (cancel)"
+			cBg = theme.SurfaceHi
+			cFg = theme.Text
+		}
+		c.connect.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(connW, connH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
+			paintRect(gtx, image.Pt(connW, connH), cBg)
+			stack.Pop()
+			drawCenteredLabel(gtx, mt, labelOpts{
+				txt: cLabel, face: font.Font{}, size: theme.SizeBody,
+				color: cFg, w: connW, h: connH,
+			})
+			return layout.Dimensions{Size: image.Pt(connW, connH)}
 		})
-		return layout.Dimensions{Size: image.Pt(connW*2, connH)}
 	})
 	if _, clicked := c.connect.Update(gtx); clicked {
 		switch {
@@ -257,10 +289,13 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 		}
 	}
 	if c.connErr != "" {
-		op.Offset(image.Pt(connW*2+gtx.Dp(unit.Dp(12)), 0)).Add(gtx.Ops)
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: TruncateMiddle(c.connErr, 40), face: font.Font{}, size: theme.SizeCaption,
-			color: theme.Error, w: cardW - connW*2 - gtx.Dp(unit.Dp(20)), h: connH,
+		at(connY, func() {
+			ex := op.Offset(image.Pt(btnW*2+gtx.Dp(theme.Sp12), 0)).Push(gtx.Ops)
+			drawClippedLabel(gtx, mt, labelOpts{
+				txt: TruncateMiddle(c.connErr, 40), face: font.Font{}, size: theme.SizeCaption,
+				color: theme.Error, w: cardW - btnW*2 - gtx.Dp(theme.Sp12)*2, h: btnH,
+			})
+			ex.Pop()
 		})
 	}
 

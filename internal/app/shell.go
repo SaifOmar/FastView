@@ -11,6 +11,7 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -73,7 +74,9 @@ func (a *App) layoutConnectScreen(gtx layout.Context) layout.Dimensions {
 		entries[i] = ui.RecentEntry{Kind: r.Kind, Path: r.Path}
 	}
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints.Max.X = min(gtx.Dp(unit.Dp(480)), gtx.Constraints.Max.X)
+		// 512 so the card lands at its 480px spec width with 16px margins;
+		// the card centers itself vertically inside (ui.md §4.3).
+		gtx.Constraints.Max.X = min(gtx.Dp(unit.Dp(512)), gtx.Constraints.Max.X)
 		return a.connect.Layout(gtx, a.th, ui.ConnectProps{
 			Recents:        entries,
 			Validate:       ui.ValidateSQLitePath,
@@ -84,16 +87,20 @@ func (a *App) layoutConnectScreen(gtx layout.Context) layout.Dimensions {
 }
 
 func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
+	h := gtx.Metric.Dp(theme.ToolbarH)
 	gtx.Constraints = layout.Exact(image.Pt(
-		gtx.Constraints.Max.X, gtx.Metric.Dp(theme.ToolbarH)))
+		gtx.Constraints.Max.X, h))
 	fillRect(gtx, theme.Surface)
+
+	snap := a.state.Snapshot()
+	dataReady := snap.Connected && snap.HasSel
+
 	for a.w.btnOpen.Clicked(gtx) {
 		a.state.SetView(viewConnect)
 		a.win.Invalidate()
 	}
 	for a.w.btnRefresh.Clicked(gtx) {
-		snap := a.state.Snapshot()
-		if !snap.Connected || !snap.HasSel {
+		if !dataReady {
 			continue // nothing loaded yet — Refresh is a no-op, not an error
 		}
 		a.cache.InvalidateConn(snap.ConnID)
@@ -102,46 +109,65 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
 	}
 	for a.w.btnExport.Clicked(gtx) {
+		if !dataReady {
+			continue
+		}
 		a.exportCSV()
 	}
-	return layout.UniformInset(theme.Sp12).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		btn := func(c *widget.Clickable, label string) layout.Widget {
-			return func(gtx layout.Context) layout.Dimensions {
-				h := gtx.Dp(unit.Dp(28))
-				gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
-				bg := theme.SurfaceHi
-				if c.Hovered() {
-					bg = theme.Border
-				}
+
+	btn := func(c *widget.Clickable, label string, enabled bool) layout.Widget {
+		return func(gtx layout.Context) layout.Dimensions {
+			h := gtx.Dp(unit.Dp(28))
+			gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+			bg := theme.SurfaceHi
+			if enabled && c.Hovered() {
+				bg = theme.Border
+			}
+			fg := theme.TextDim // disabled affordance until data is loaded
+			if enabled {
+				fg = theme.Text
+			}
+			// Clickable owns the full button rect — no dead margin ring.
+			c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 				fillRect(gtx, bg)
 				stack.Pop()
-				inset := layout.UniformInset(theme.Sp4)
-				return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return ui.CenteredLabel(gtx, a.th, label, h)
-					})
-					return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
-				})
-			}
+				return ui.CenteredLabel(gtx, a.th, label, h, fg)
+			})
+			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 		}
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Max.X = gtx.Dp(unit.Dp(90))
-				return btn(&a.w.btnOpen, "Open…")(gtx)
-			}),
-			layout.Rigid(gap(theme.Sp8)),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Max.X = gtx.Dp(unit.Dp(120))
-				return btn(&a.w.btnExport, "Export CSV")(gtx)
-			}),
-			layout.Rigid(gap(theme.Sp8)),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Max.X = gtx.Dp(unit.Dp(100))
-				return btn(&a.w.btnRefresh, "Refresh")(gtx)
-			}),
-		)
-	})
+	}
+	// Buttons sit on the 12px left margin, vertically centered in the 48dp
+	// bar; the slot returns its full size so nothing downstream shifts.
+	btnH := gtx.Dp(unit.Dp(28))
+	rowY := (h - btnH) / 2
+	row := op.Offset(image.Pt(gtx.Dp(theme.Sp12), rowY)).Push(gtx.Ops)
+	layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(90))
+			return btn(&a.w.btnOpen, "Open…", true)(gtx)
+		}),
+		layout.Rigid(gap(theme.Sp8)),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(120))
+			return btn(&a.w.btnExport, "Export CSV", dataReady)(gtx)
+		}),
+		layout.Rigid(gap(theme.Sp8)),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(100))
+			return btn(&a.w.btnRefresh, "Refresh", dataReady)(gtx)
+		}),
+	)
+	row.Pop()
+
+	// 1px hairline separates the toolbar from the body below it.
+	line := op.Offset(image.Pt(0, h-1)).Push(gtx.Ops)
+	hr := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, 1)}.Push(gtx.Ops)
+	paint.Fill(gtx.Ops, theme.Border)
+	hr.Pop()
+	line.Pop()
+
+	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
 
 func (a *App) layoutBody(gtx layout.Context) layout.Dimensions {
@@ -153,9 +179,17 @@ func (a *App) layoutBody(gtx layout.Context) layout.Dimensions {
 }
 
 func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
-	gtx.Constraints = layout.Exact(image.Pt(
-		gtx.Metric.Dp(theme.SidebarW), gtx.Constraints.Max.Y))
+	w := gtx.Metric.Dp(theme.SidebarW)
+	gtx.Constraints = layout.Exact(image.Pt(w, gtx.Constraints.Max.Y))
 	fillRect(gtx, theme.Surface)
+
+	// 1px hairline on the sidebar's right edge separates it from the grid.
+	line := op.Offset(image.Pt(w-1, 0)).Push(gtx.Ops)
+	hr := clip.Rect{Max: image.Pt(1, gtx.Constraints.Max.Y)}.Push(gtx.Ops)
+	paint.Fill(gtx.Ops, theme.Border)
+	hr.Pop()
+	line.Pop()
+
 	snap := a.state.Snapshot()
 	return a.sidebar.Layout(gtx, a.th, ui.SidebarProps{
 		Nodes:    snap.Nodes,
@@ -185,7 +219,11 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 					return ui.EmptyHint(gtx, a.th, "Select a table")
 				case len(snap.Rows) == 0 && snap.Loading:
 					fillRect(gtx, theme.Bg)
-					return ui.LoadingChip(gtx, a.th)
+					// Chip floats mid-panel like the other states, not pinned
+					// to the top-left corner.
+					return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return ui.LoadingChip(gtx, a.th)
+					})
 				case len(snap.Rows) == 0:
 					return ui.EmptyHint(gtx, a.th, "No rows")
 				default:
@@ -228,15 +266,15 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 
 func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		invalid := a.filterRow.Invalid
-		errMsg := a.filterRow.ErrMsg
 		return a.filterRow.Layout(gtx, a.th, ui.FilterRowProps{
-			Invalid: invalid,
-			ErrMsg:  errMsg,
+			Invalid: a.filterRow.Invalid,
 		}, func(fragment string) {
 			gen, err := a.state.SetFilter(fragment, db.ValidateFilterFor)
 			if err != nil {
 				a.filterRow.SetInvalid(err.Error())
+				// Rejection reason surfaces in the statusbar center per
+				// ui.md §4.5 — the row itself only signals via red border.
+				a.statusbar.ShowMessage(err.Error(), true)
 				a.win.Invalidate()
 				return // keep the previous filter and loaded rows
 			}
@@ -256,21 +294,26 @@ func (a *App) layoutDetail(gtx layout.Context) layout.Dimensions {
 	for i, c := range row {
 		cells[i] = string(c)
 	}
-	gtx.Constraints = layout.Exact(image.Pt(
-		gtx.Metric.Dp(theme.RowDetailW), gtx.Constraints.Max.Y))
+	w := gtx.Metric.Dp(theme.RowDetailW)
+	gtx.Constraints = layout.Exact(image.Pt(w, gtx.Constraints.Max.Y))
 	fillRect(gtx, theme.Surface)
-	inset := layout.UniformInset(theme.Sp12)
-	return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return a.detail.Layout(gtx, a.th, ui.RowDetailProps{
-			Table:    snap.SelNode.Name,
-			RowIndex: absoluteRowIndex(snap),
-			Columns:  snap.SelNode.Columns,
-			Cells:    cells,
-			OnClose: func() {
-				a.state.ToggleDetail()
-				a.win.Invalidate()
-			},
-		})
+
+	// 1px hairline on the pane's left edge separates it from the grid.
+	line := op.Offset(image.Pt(0, 0)).Push(gtx.Ops)
+	hr := clip.Rect{Max: image.Pt(1, gtx.Constraints.Max.Y)}.Push(gtx.Ops)
+	paint.Fill(gtx.Ops, theme.Border)
+	hr.Pop()
+	line.Pop()
+
+	return a.detail.Layout(gtx, a.th, ui.RowDetailProps{
+		Table:    snap.SelNode.Name,
+		RowIndex: absoluteRowIndex(snap),
+		Columns:  snap.SelNode.Columns,
+		Cells:    cells,
+		OnClose: func() {
+			a.state.ToggleDetail()
+			a.win.Invalidate()
+		},
 	})
 }
 

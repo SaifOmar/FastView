@@ -226,9 +226,13 @@ func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths [
 	bg := colorTransparent
 	if selected {
 		bg = accent18
-		paintRect(gtx, image.Pt(gtx.Dp(2), h), theme.Accent) // 2px left edge bar
 	}
 	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), bg)
+	if selected {
+		// 2px left edge bar, painted after the tint so it stays full-strength
+		// Accent (ui.md §2).
+		paintRect(gtx, image.Pt(gtx.Dp(2), h), theme.Accent)
+	}
 
 	cells := p.Rows[i]
 	x := 0

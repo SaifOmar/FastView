@@ -12,7 +12,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
-	"gioui.org/unit"
 	"gioui.org/widget/material"
 
 	"fastview/internal/db"
@@ -37,8 +36,9 @@ type RowDetailProps struct {
 type RowDetail struct {
 	list layout.List
 
-	closeTag struct{}
-	hoverKey int
+	closeTag   struct{}
+	closeHover bool
+	hoverKey   int
 }
 
 func NewRowDetail() *RowDetail {
@@ -51,9 +51,15 @@ func (d *RowDetail) Layout(gtx layout.Context, mt *material.Theme, p RowDetailPr
 			return d.header(gtx, mt, p)
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			n := len(p.Columns)
-			return d.list.Layout(gtx, n, func(gtx layout.Context, i int) layout.Dimensions {
-				return d.kvRow(gtx, mt, p, i)
+			// List is inset inside the pane; the header stays full-bleed so
+			// the Surface band reads as chrome.
+			return layout.Inset{
+				Left: theme.Sp12, Right: theme.Sp12, Top: theme.Sp4, Bottom: theme.Sp8,
+			}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				n := len(p.Columns)
+				return d.list.Layout(gtx, n, func(gtx layout.Context, i int) layout.Dimensions {
+					return d.kvRow(gtx, mt, p, i)
+				})
 			})
 		}),
 	)
@@ -61,60 +67,96 @@ func (d *RowDetail) Layout(gtx layout.Context, mt *material.Theme, p RowDetailPr
 
 func (d *RowDetail) header(gtx layout.Context, mt *material.Theme, p RowDetailProps) layout.Dimensions {
 	h := gtx.Dp(theme.GridHeaderH)
-	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
-	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
-	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.Surface)
+	rowW := gtx.Constraints.Max.X
+	gtx.Constraints = layout.Exact(image.Pt(rowW, h))
+	stack := clip.Rect{Max: image.Pt(rowW, h)}.Push(gtx.Ops)
+	paintRect(gtx, image.Pt(rowW, h), theme.Surface)
 
+	const closeW = 28
 	drawClippedLabel(gtx, mt, labelOpts{
 		txt:  DetailHeaderText(p.Table, p.RowIndex),
 		face: font.Font{}, size: theme.SizeCaption,
-		color: theme.TextDim, w: gtx.Constraints.Max.X - gtx.Dp(unit.Dp(32)), h: h,
+		color: theme.TextDim, w: rowW - gtx.Dp(theme.Sp12) - closeW, h: h,
 	})
 
-	// Close ✕ — top-right hit area.
-	x := gtx.Constraints.Max.X - gtx.Dp(unit.Dp(28))
-	op.Offset(image.Pt(x, 0)).Add(gtx.Ops)
-	closeStack := clip.Rect{Max: image.Pt(gtx.Dp(unit.Dp(28)), h)}.Push(gtx.Ops)
-	paintRect(gtx, image.Pt(gtx.Dp(unit.Dp(28)), h), theme.SurfaceHi)
+	// Close ✕ — top-right hit area, tinted only while hovered.
+	cz := op.Offset(image.Pt(rowW-closeW, 0)).Push(gtx.Ops)
+	hit := clip.Rect{Max: image.Pt(closeW, h)}.Push(gtx.Ops)
 	event.Op(gtx.Ops, &d.closeTag)
 	pointer.CursorPointer.Add(gtx.Ops)
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt: "✕", face: font.Font{}, size: theme.SizeBody,
-		color: theme.TextDim, w: gtx.Dp(unit.Dp(28)), h: h,
-	})
-	closeStack.Pop()
-
 	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &d.closeTag, Kinds: pointer.Press})
+		ev, ok := gtx.Event(pointer.Filter{Target: &d.closeTag, Kinds: pointer.Press | pointer.Enter | pointer.Leave})
 		if !ok {
 			break
 		}
-		if e, isP := ev.(pointer.Event); isP && e.Kind == pointer.Press && p.OnClose != nil {
-			p.OnClose()
+		e, isP := ev.(pointer.Event)
+		if !isP {
+			continue
+		}
+		switch e.Kind {
+		case pointer.Enter:
+			d.closeHover = true
+		case pointer.Leave:
+			d.closeHover = false
+		case pointer.Press:
+			if p.OnClose != nil {
+				p.OnClose()
+			}
 		}
 	}
+	hit.Pop()
+	if d.closeHover {
+		paintRect(gtx, image.Pt(closeW, h), theme.SurfaceHi)
+	}
+	xOpts := labelOpts{
+		txt: "✕", face: font.Font{}, size: theme.SizeBody,
+		color: theme.TextDim, w: closeW, h: h,
+	}
+	if d.closeHover {
+		xOpts.color = theme.Text
+	}
+	drawCenteredLabel(gtx, mt, xOpts)
+	cz.Pop()
 
 	stack.Pop()
-	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+	return layout.Dimensions{Size: image.Pt(rowW, h)}
 }
 
 func (d *RowDetail) kvRow(gtx layout.Context, mt *material.Theme, p RowDetailProps, i int) layout.Dimensions {
 	h := gtx.Dp(theme.GridRowH)
-	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
-	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
+	rowW := gtx.Constraints.Max.X
+	gtx.Constraints = layout.Exact(image.Pt(rowW, h))
+	stack := clip.Rect{Max: image.Pt(rowW, h)}.Push(gtx.Ops)
 
 	if i == d.hoverKey {
-		paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.SurfaceHi)
+		paintRect(gtx, image.Pt(rowW, h), theme.SurfaceHi)
 	}
 
 	col := p.Columns[i]
-	keyW := gtx.Constraints.Max.X * 2 / 5 // key column = left 40% (ui.md §4.6)
+	keyW := rowW * 2 / 5 // key column = left 40% (ui.md §4.6)
 
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt:  col.Name + "  " + col.DBType,
-		face: font.Font{}, size: theme.SizeCaption,
+	// Column name in TextDim; type suffix one step fainter.
+	nameOpts := labelOpts{
+		txt: col.Name, face: font.Font{}, size: theme.SizeCaption,
 		color: theme.TextDim, w: keyW, h: h,
-	})
+	}
+	nw := measureLabel(gtx, mt, nameOpts) + gtx.Dp(theme.Sp4)
+	typeTxt := col.DBType
+	tw := keyW - nw
+	if tw < gtx.Dp(theme.Sp16) {
+		// Name fills the key column; type folds into the name's clip.
+		nameOpts.txt = col.Name + " " + typeTxt
+		nw, typeTxt, tw = keyW, "", 0
+	}
+	drawClippedLabel(gtx, mt, nameOpts)
+	if typeTxt != "" {
+		top := op.Offset(image.Pt(nw, 0)).Push(gtx.Ops)
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: typeTxt, face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextFaint, w: tw, h: h,
+		})
+		top.Pop()
+	}
 
 	val := ""
 	isNull := true
@@ -124,7 +166,7 @@ func (d *RowDetail) kvRow(gtx layout.Context, mt *material.Theme, p RowDetailPro
 	}
 	opts := labelOpts{
 		face: theme.FaceMono, size: theme.SizeMono,
-		color: theme.Text, w: gtx.Constraints.Max.X - keyW, h: h,
+		color: theme.Text, w: rowW - keyW, h: h,
 	}
 	if isNull {
 		opts.txt, opts.color, opts.italic = "NULL", theme.TextFaint, true
@@ -137,7 +179,7 @@ func (d *RowDetail) kvRow(gtx layout.Context, mt *material.Theme, p RowDetailPro
 	event.Op(gtx.Ops, tag)
 	d.handleHover(gtx, tag)
 	stack.Pop()
-	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+	return layout.Dimensions{Size: image.Pt(rowW, h)}
 }
 
 type kvTag int

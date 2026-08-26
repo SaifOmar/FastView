@@ -73,6 +73,12 @@ func (s *Statusbar) Layout(gtx layout.Context, mt *material.Theme, p StatusbarPr
 	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
 	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.Surface)
 
+	// 1px hairline on top edge separates the bar from the grid above.
+	line := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, 1)}.Push(gtx.Ops)
+	paint.ColorOp{Color: theme.Border}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	line.Pop()
+
 	layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return s.pill(gtx, mt, p, h)
@@ -125,10 +131,12 @@ func (s *Statusbar) center(gtx layout.Context, mt *material.Theme, h int) layout
 	if s.msgIsErr {
 		color = theme.Error // transient error text in Error color (ui.md §5)
 	}
+	const lead = 8 // breathing room after the connection pill
+	op.Offset(image.Pt(lead, 0)).Add(gtx.Ops)
 	drawClippedLabel(gtx, mt, labelOpts{
 		txt:  TruncateMiddle(s.msg, centerMaxChars),
 		face: font.Font{}, size: theme.SizeCaption,
-		color: applyAlpha(color, alpha), w: gtx.Constraints.Max.X, h: h,
+		color: applyAlpha(color, alpha), w: gtx.Constraints.Max.X - lead, h: h,
 	})
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
@@ -149,12 +157,16 @@ func (s *Statusbar) right(gtx layout.Context, mt *material.Theme, p StatusbarPro
 	}
 	pad := gtx.Dp(unit.Dp(8))
 	w := min(gtx.Dp(unit.Dp(160)), gtx.Constraints.Max.X/3)
-	stack := op.Offset(image.Pt(gtx.Constraints.Max.X-w-pad, 0)).Push(gtx.Ops)
-	drawClippedLabel(gtx, mt, labelOpts{
+	opts := labelOpts{
 		txt:  TruncateMiddle(txt, rightMaxChars),
 		face: font.Font{}, size: theme.SizeCaption,
 		color: theme.TextFaint, w: w, h: h,
-	})
+	}
+	mw := measureLabel(gtx, mt, opts)
+	// Right-flush against the window edge, not left-aligned in its slot.
+	stack := op.Offset(image.Pt(gtx.Constraints.Max.X-pad-mw, 0)).Push(gtx.Ops)
+	opts.w = mw
+	drawClippedLabel(gtx, mt, opts)
 	stack.Pop()
 	return layout.Dimensions{Size: image.Pt(w+pad, h)}
 }

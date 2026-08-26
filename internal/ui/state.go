@@ -82,15 +82,20 @@ func (e *ErrorPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dimen
 	stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 	paintRect(gtx, image.Pt(w, h), theme.Surface)
 	stack.Pop()
+	strokeRRect(gtx, w, h, gtx.Dp(theme.Radius), theme.Border)
 
+	// Message inset from the panel edges; never flush against the corner.
+	const pad = 16
+	msg := op.Offset(image.Pt(pad, pad)).Push(gtx.Ops)
 	drawClippedLabel(gtx, mt, labelOpts{
 		txt:  TruncateMiddle(e.msg, 80),
 		face: font.Font{}, size: theme.SizeBody,
-		color: theme.Error, w: w - gtx.Dp(unit.Dp(32)), h: h / 2,
+		color: theme.Error, w: w - 2*pad, h: h / 2,
 	})
+	msg.Pop()
 
 	btnW, btnH := gtx.Dp(unit.Dp(96)), gtx.Dp(theme.SidebarItemH)
-	op.Offset(image.Pt((w-btnW)/2, h/2)).Add(gtx.Ops)
+	btnOff := op.Offset(image.Pt((w-btnW)/2, h-btnH-pad)).Push(gtx.Ops)
 	e.retry.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		bg := theme.SurfaceHi
 		if e.retry.Hovered() {
@@ -99,12 +104,13 @@ func (e *ErrorPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dimen
 		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 		paintRect(gtx, image.Pt(btnW, btnH), bg)
 		stack.Pop()
-		drawClippedLabel(gtx, mt, labelOpts{
+		drawCenteredLabel(gtx, mt, labelOpts{
 			txt: "Retry", face: font.Font{}, size: theme.SizeBody,
 			color: theme.Text, w: btnW, h: btnH,
 		})
 		return layout.Dimensions{Size: image.Pt(btnW, btnH)}
 	})
+	btnOff.Pop()
 
 	if _, clicked := e.retry.Update(gtx); clicked && e.onRetry != nil {
 		e.onRetry()
@@ -134,10 +140,18 @@ func (g *InlineGroupError) Layout(gtx layout.Context, mt *material.Theme) layout
 	h := gtx.Dp(theme.SidebarItemH)
 	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
 	g.tag.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt:  TruncateMiddle(g.msg+" — ", 40) + "retry",
+		msgOpts := labelOpts{
+			txt:  TruncateMiddle(g.msg+" — ", 40),
 			face: font.Font{}, size: theme.SizeCaption,
 			color: theme.TextFaint, w: gtx.Constraints.Max.X, h: h,
+		}
+		mw := measureLabel(gtx, mt, msgOpts)
+		msgOpts.w = mw
+		drawClippedLabel(gtx, mt, msgOpts)
+		// "retry" reads as a link → Accent (token table: Accent = links).
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: "retry", face: font.Font{}, size: theme.SizeCaption,
+			color: theme.Accent, w: gtx.Constraints.Max.X - mw, h: h,
 		})
 		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 	})
@@ -147,24 +161,20 @@ func (g *InlineGroupError) Layout(gtx layout.Context, mt *material.Theme) layout
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
 
-// CenteredLabel draws a single-line label centered in (w,h) at Text color.
+// CenteredLabel draws a single-line label centered both axes in (w, h).
 // Used by toolbar buttons and other flat chrome.
-func CenteredLabel(gtx layout.Context, mt *material.Theme, txt string, h int) layout.Dimensions {
-	macro := op.Record(gtx.Ops)
-	cgtx := gtx
-	cgtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
-	l := material.Body2(mt, txt)
-	l.TextSize = theme.SizeBody
-	l.Color = theme.Text
-	l.MaxLines = 1
-	l.Layout(cgtx)
-	call := macro.Stop()
-	w, hh := gtx.Constraints.Max.X, h
-	// measure: re-record to get real size is overkill; center via offset using text size approximation
-	stack := op.Offset(image.Pt(0, (hh-int(theme.SizeBody))/2)).Push(gtx.Ops)
-	call.Add(gtx.Ops)
-	stack.Pop()
-	return layout.Dimensions{Size: image.Pt(w, hh)}
+func CenteredLabel(gtx layout.Context, mt *material.Theme, txt string, h int, col colorNRGBA) layout.Dimensions {
+	w := gtx.Constraints.Max.X
+	o := labelOpts{
+		txt: txt, face: font.Font{}, size: theme.SizeBody,
+		color: col, w: w, h: h,
+	}
+	// Contain drawClippedLabel's x-advance; callers re-layout from their own
+	// transform on the next frame and must not see the pen move.
+	tr := op.Offset(image.Pt(0, 0)).Push(gtx.Ops)
+	drawCenteredLabel(gtx, mt, o)
+	tr.Pop()
+	return layout.Dimensions{Size: image.Pt(w, h)}
 }
 
 func centerLabel(gtx layout.Context, mt *material.Theme, o labelOpts) layout.Dimensions {
