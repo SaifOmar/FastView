@@ -22,7 +22,8 @@ func buildPageSQL(table string, q db.PageQuery, cols []db.Column) (string, error
 	for _, c := range cols {
 		colNames[strings.ToLower(c.Name)] = true
 	}
-	if !colNames[strings.ToLower(q.SortCol)] {
+	hasSort := q.SortCol != "" || q.SortDir != db.SortNone
+	if hasSort && !colNames[strings.ToLower(q.SortCol)] {
 		return "", fmt.Errorf("page: sort column %q is not a catalog column of %q", q.SortCol, table)
 	}
 	if err := db.ValidateFilter(q.Filter, cols); err != nil {
@@ -34,11 +35,13 @@ func buildPageSQL(table string, q db.PageQuery, cols []db.Column) (string, error
 		sqlStr += " WHERE " + q.Filter
 	}
 
-	dir := "ASC"
-	if q.SortDir == db.SortDesc {
-		dir = "DESC"
+	if hasSort {
+		dir := "ASC"
+		if q.SortDir == db.SortDesc {
+			dir = "DESC"
+		}
+		sqlStr += " ORDER BY " + QuoteIdent(q.SortCol) + " " + dir
 	}
-	sqlStr += " ORDER BY " + QuoteIdent(q.SortCol) + " " + dir
 	sqlStr += " LIMIT ? OFFSET ?"
 	return sqlStr, nil
 }

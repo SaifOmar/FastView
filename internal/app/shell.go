@@ -1,12 +1,16 @@
-// Shell layout: toolbar(48) | sidebar(280) | main(flex) | statusbar(28).
-// Placeholder widgets sized per ui.md §1; C's internal/ui/layout.go replaces
-// this composition at gate G1.
+// Shell composition: connect screen pre-connection; toolbar | sidebar | grid
+// (+filter row, detail pane) | statusbar once browsing. Placeholder chrome
+// from P1-A2 is replaced here by C's real widgets (gate G1).
 package app
 
 import (
 	"image"
 	"image/color"
+	"strconv"
+	"strings"
 
+	"gioui.org/io/event"
+	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
@@ -14,6 +18,8 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"fastview/internal/db"
+	"fastview/internal/ui"
 	"fastview/internal/ui/theme"
 )
 
@@ -21,20 +27,79 @@ type shellWidgets struct {
 	btnOpen    widget.Clickable
 	btnExport  widget.Clickable
 	btnRefresh widget.Clickable
+	copyTag    struct{}
 }
 
 func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
+	a.handleShortcuts(gtx)
+	snap := a.state.Snapshot()
+	if snap.View == viewConnect || !snap.Connected {
+		return a.layoutConnectScreen(gtx)
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(a.layoutToolbar),
 		layout.Flexed(1, a.layoutBody),
-		layout.Rigid(a.layoutStatusbar),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return a.layoutStatusbar(gtx, snap)
+		}),
 	)
+}
+
+// handleShortcuts processes window-level copy keys (G4); ui.md §7 map.
+func (a *App) handleShortcuts(gtx layout.Context) {
+	event.Op(gtx.Ops, &a.w.copyTag)
+	for {
+		ev, ok := gtx.Event(key.Filter{Focus: &a.w.copyTag, Name: "C", Required: key.ModShortcut})
+		if !ok {
+			break
+		}
+		if _, isKey := ev.(key.Event); !isKey {
+			continue
+		}
+		a.copySelectedRow(gtx)
+	}
+}
+
+func (a *App) copySelectedRow(gtx layout.Context) {
+	snap := a.state.Snapshot()
+	if snap.SelRow < 0 || snap.SelRow >= len(snap.Rows) {
+		return
+	}
+	CopyCellsTSV(gtx, snap.Rows[snap.SelRow])
+}
+
+func (a *App) layoutConnectScreen(gtx layout.Context) layout.Dimensions {
+	recs := a.recents.List()
+	entries := make([]ui.RecentEntry, len(recs))
+	for i, r := range recs {
+		entries[i] = ui.RecentEntry{Kind: r.Kind, Path: r.Path}
+	}
+	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Max.X = min(gtx.Dp(unit.Dp(480)), gtx.Constraints.Max.X)
+		return a.connect.Layout(gtx, a.th, ui.ConnectProps{
+			Recents:        entries,
+			Validate:       ui.ValidateSQLitePath,
+			OnOpen:         a.openSQLite,
+			OnSelectRecent: a.connect.SetPath,
+		})
+	})
 }
 
 func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints = layout.Exact(image.Pt(
 		gtx.Constraints.Max.X, gtx.Metric.Dp(theme.ToolbarH)))
 	fillRect(gtx, theme.Surface)
+	for a.w.btnOpen.Clicked(gtx) {
+		a.state.SetView(viewConnect)
+		a.win.Invalidate()
+	}
+	for a.w.btnRefresh.Clicked(gtx) {
+		snap := a.state.Snapshot()
+		a.cache.InvalidateConn(snap.ConnID)
+		gen := a.state.Refresh()
+		snap = a.state.Snapshot()
+		a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
+	}
 	return layout.UniformInset(theme.Sp12).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(material.Button(a.th, &a.w.btnOpen, "Open…").Layout),
@@ -49,7 +114,8 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 func (a *App) layoutBody(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 		layout.Rigid(a.layoutSidebar),
-		layout.Flexed(1, a.layoutMainEmpty),
+		layout.Flexed(1, a.layoutMain),
+		layout.Rigid(a.layoutDetail),
 	)
 }
 
@@ -57,65 +123,160 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 	gtx.Constraints = layout.Exact(image.Pt(
 		gtx.Metric.Dp(theme.SidebarW), gtx.Constraints.Max.Y))
 	fillRect(gtx, theme.Surface)
-	groups := []string{"Tables", "Views", "Indexes"}
-	var children []layout.FlexChild
-	for _, g := range groups {
-		g := g
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.Y = gtx.Metric.Dp(theme.SidebarItemH)
-			return layout.Inset{Left: theme.Sp12}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Body2(a.th, g)
-				lbl.Color = theme.TextDim
-				lbl.TextSize = unit.Sp(13)
-				return lbl.Layout(gtx)
-			})
-		}))
-	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-}
-
-func (a *App) layoutMainEmpty(gtx layout.Context) layout.Dimensions {
-	fillRect(gtx, theme.Bg)
-	msg := "Open a database…"
-	if snap := a.state.Snapshot(); snap.Connected && !snap.HasSelection {
-		msg = "Select a table"
-	}
-	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		lbl := material.Body1(a.th, msg)
-		lbl.Color = theme.TextDim
-		return lbl.Layout(gtx)
+	snap := a.state.Snapshot()
+	return a.sidebar.Layout(gtx, a.th, ui.SidebarProps{
+		Nodes:    snap.Nodes,
+		Selected: selOrEmpty(snap),
+		OnSelect: func(n db.Node) {
+			gen := a.state.Select(n)
+			snap := a.state.Snapshot()
+			a.loadPages(n, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
+			a.SetTitle(nodeKey(n))
+		},
+		OnExpand: func(n db.Node) []db.Column { return n.Columns },
 	})
 }
 
-func (a *App) layoutStatusbar(gtx layout.Context) layout.Dimensions {
+func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 	snap := a.state.Snapshot()
-	gtx.Constraints = layout.Exact(image.Pt(
-		gtx.Constraints.Max.X, gtx.Metric.Dp(theme.StatusbarH)))
-	fillRect(gtx, theme.Surface)
-
-	dotCol, label := theme.TextFaint, "No connection"
-	if snap.Connected {
-		dotCol, label = theme.Ok, snap.DSLabel
+	fillRect(gtx, theme.Bg)
+	main := func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(a.layoutFilterRow(snap)),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				switch {
+				case snap.LoadErr != "":
+					a.errPanel.Update(snap.LoadErr, func() { a.restartStream() })
+					return a.errPanel.Layout(gtx, a.th)
+				case !snap.HasSel:
+					return ui.EmptyHint(gtx, a.th, "Select a table")
+				case len(snap.Rows) == 0 && snap.Loading:
+					fillRect(gtx, theme.Bg)
+					return ui.LoadingChip(gtx, a.th)
+				case len(snap.Rows) == 0:
+					return ui.EmptyHint(gtx, a.th, "No rows")
+				default:
+					return a.layoutGrid(gtx, snap)
+				}
+			}),
+		)
 	}
-	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Left: theme.Sp12, Right: theme.Sp4}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return statusDot(gtx, dotCol)
-			})
-		}),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Caption(a.th, label)
-			lbl.Color = theme.TextDim
-			return lbl.Layout(gtx)
-		}),
-	)
+	if snap.Loading && len(snap.Rows) > 0 {
+		return ui.OverlayTopRight(gtx, main, func(gtx layout.Context) layout.Dimensions {
+			return ui.LoadingChip(gtx, a.th)
+		})
+	}
+	return main(gtx)
 }
 
-func statusDot(gtx layout.Context, col color.NRGBA) layout.Dimensions {
-	r := gtx.Metric.Dp(3)
-	defer clip.Ellipse(image.Rect(0, 0, 2*r, 2*r)).Push(gtx.Ops).Pop()
-	paint.Fill(gtx.Ops, col)
-	return layout.Dimensions{Size: image.Pt(2*r, 2*r)}
+func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
+	dims := a.grid.Layout(gtx, a.th, ui.GridProps{
+		Columns:  snap.SelNode.Columns,
+		Rows:     snap.Rows,
+		SortCol:  snap.SortCol,
+		SortDir:  snap.SortDir,
+		Selected: snap.SelRow,
+		OnSort: func(col string, dir db.SortDir) {
+			gen := a.state.SetSort(col, dir)
+			a.restartStreamGen(gen)
+		},
+		OnSelect: func(i int) {
+			a.state.SetSelRow(i)
+			a.win.Invalidate()
+		},
+	})
+	if a.grid.PendingActivate >= 0 {
+		a.state.ToggleDetail()
+		a.grid.PendingActivate = -1
+		a.win.Invalidate()
+	}
+	return dims
+}
+
+func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		return a.filterRow.Layout(gtx, a.th, ui.FilterRowProps{
+			Invalid: snap.LoadErr != "" && snap.HasSel && strings.Contains(snap.LoadErr, "filter"),
+		}, func(fragment string) {
+			gen := a.state.SetFilter(fragment)
+			a.restartStreamGen(gen)
+		})
+	}
+}
+
+func (a *App) layoutDetail(gtx layout.Context) layout.Dimensions {
+	snap := a.state.Snapshot()
+	if !snap.ShowDetail || snap.SelRow < 0 || snap.SelRow >= len(snap.Rows) {
+		return layout.Dimensions{}
+	}
+	row := snap.Rows[snap.SelRow]
+	cells := make([]string, len(row))
+	for i, c := range row {
+		cells[i] = string(c)
+	}
+	gtx.Constraints = layout.Exact(image.Pt(
+		gtx.Metric.Dp(theme.RowDetailW), gtx.Constraints.Max.Y))
+	fillRect(gtx, theme.Surface)
+	inset := layout.UniformInset(theme.Sp12)
+	return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return a.detail.Layout(gtx, a.th, ui.RowDetailProps{
+			Table:    snap.SelNode.Name,
+			RowIndex: absoluteRowIndex(snap),
+			Columns:  snap.SelNode.Columns,
+			Cells:    cells,
+			OnClose: func() {
+				a.state.ToggleDetail()
+				a.win.Invalidate()
+			},
+		})
+	})
+}
+
+func (a *App) layoutStatusbar(gtx layout.Context, snap Snapshot) layout.Dimensions {
+	rangeStr := ""
+	if n := len(snap.Rows); n > 0 {
+		rangeStr = humanCount(int64(n)) + " rows"
+		if snap.Loading {
+			rangeStr += " (loading…)"
+		}
+	}
+	return a.statusbar.Layout(gtx, a.th, ui.StatusbarProps{
+		Connected:  snap.Connected,
+		Datasource: snap.DSLabel,
+		FetchMS:    snap.LastMS,
+		RowRange:   rangeStr,
+	})
+}
+
+// restartStreamGen reloads with an already-obtained generation.
+func (a *App) restartStreamGen(gen int) {
+	snap := a.state.Snapshot()
+	a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
+}
+
+func selOrEmpty(snap Snapshot) string {
+	if snap.HasSel {
+		return snap.SelKey
+	}
+	return ""
+}
+
+func absoluteRowIndex(snap Snapshot) int { return snap.SelRow }
+
+// humanCount renders 1234567 as "1,234,567".
+func humanCount(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b []byte
+	for i, c := range []byte(s) {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b = append(b, ',')
+		}
+		b = append(b, c)
+	}
+	return string(b)
 }
 
 func fillRect(gtx layout.Context, col color.NRGBA) {

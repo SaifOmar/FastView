@@ -1,47 +1,106 @@
 // Package app owns FastView's UI-thread event loop and application state.
 //
 // Threading rule (plans.md §3): nothing here may block. All database work
-// runs on goroutines launched via (*App).Go; results mutate State under its
-// lock, and completion calls win.Invalidate().
+// runs on goroutines launched via (*App).Go; results are posted back with
+// (*App).post and applied on the UI thread before the next frame.
 package app
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
+	"strconv"
+	"time"
 
-	"gioui.org/app"
+	gioapp "gioui.org/app"
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
 	"fastview/internal/db"
+	"fastview/internal/db/sqlite"
+	"fastview/internal/ui"
+)
+
+const (
+	pageSize = 500
+	maxPages = 200 // 100k-row flick-scroll cap for G1; infinite scroll lands with C's scroll callbacks
 )
 
 type App struct {
-	win   *app.Window
+	win   *gioapp.Window
 	ops   op.Ops
 	th    *material.Theme
 	w     shellWidgets
 	state State
+
+	actions chan func()
+
+	recents *Recents
+	cache   *db.RowCache
+	connSeq int
+
+	grid      *ui.Grid
+	sidebar   *ui.Sidebar
+	statusbar *ui.Statusbar
+	connect   *ui.Connect
+	detail    *ui.RowDetail
+	filterRow *ui.FilterRow
+	errPanel  *ui.ErrorPanel
+
+	openArg string
 }
 
-func New(win *app.Window) *App {
-	return &App{win: win, th: material.NewTheme()}
+// New builds the app; openArg is an optional datasource path from the CLI.
+func New(win *gioapp.Window, openArg string) *App {
+	a := &App{
+		win:       win,
+		th:        material.NewTheme(),
+		actions:   make(chan func(), 32),
+		recents:   &Recents{},
+		grid:      ui.NewGrid(),
+		sidebar:   ui.NewSidebar(),
+		statusbar: ui.NewStatusbar(),
+		connect:   ui.NewConnect(),
+		detail:    ui.NewRowDetail(),
+		filterRow: ui.NewFilterRow(),
+		errPanel:  ui.NewErrorPanel(),
+		openArg:   openArg,
+	}
+	if r, err := LoadRecents(); err == nil {
+		a.recents = r
+	}
+	a.cache = db.NewRowCache(a.fetchPage, 64)
+	return a
+}
+
+// fetchPage routes cache misses to the current connection.
+func (a *App) fetchPage(ctx context.Context, q db.PageQuery) (*db.Page, error) {
+	c := a.state.Conn()
+	if c == nil {
+		return nil, errors.New("no connection")
+	}
+	return c.Page(ctx, q)
 }
 
 // Run drives the Gio event loop until the window is destroyed.
 func (a *App) Run() error {
 	a.win.Option(
-		app.Title("FastView"),
-		app.Size(unit.Dp(1440), unit.Dp(900)),
-		app.MinSize(unit.Dp(1024), unit.Dp(640)),
+		gioapp.Title("FastView"),
+		gioapp.Size(unit.Dp(1440), unit.Dp(900)),
+		gioapp.MinSize(unit.Dp(1024), unit.Dp(640)),
 	)
+	if a.openArg != "" {
+		a.openSQLite(a.openArg)
+	}
 	for {
 		switch e := a.win.Event().(type) {
-		case app.DestroyEvent:
+		case gioapp.DestroyEvent:
 			a.state.CloseConn()
 			return e.Err
-		case app.FrameEvent:
-			gtx := app.NewContext(&a.ops, e)
+		case gioapp.FrameEvent:
+			a.drainActions()
+			gtx := gioapp.NewContext(&a.ops, e)
 			a.layoutShell(gtx)
 			e.Frame(gtx.Ops)
 		}
@@ -49,30 +108,103 @@ func (a *App) Run() error {
 }
 
 // Go runs fn off the UI goroutine inside the current query scope; switching
-// tables or closing the connection canciles prior scopes. fn must only touch
-// State under lock. Invalidate fires when it returns so mutations repaint.
+// tables or closing the connection cancels prior scopes.
 func (a *App) Go(fn func(ctx context.Context)) {
 	ctx, done := a.state.queryScope()
 	go func() {
 		defer done()
 		fn(ctx)
-		a.win.Invalidate()
 	}()
 }
 
-// OpenConn adopts a live connection and makes it current, cancelling any
-// in-flight queries of the previous one. UI-thread only.
-func (a *App) OpenConn(c db.Conn, dsLabel string) {
-	a.state.OpenConn(c, dsLabel)
-	a.SetTitle(dsLabel)
-	a.win.Invalidate()
+// post schedules fn to run on the UI thread before the next frame.
+func (a *App) post(fn func()) {
+	select {
+	case a.actions <- fn:
+	default:
+		go func() { a.actions <- fn }()
+	}
 }
 
-// SelectNode switches the active catalog node (table/view), cancelling any
-// in-flight queries for the previous one. UI-thread only.
-func (a *App) SelectNode(n db.Node) {
-	a.state.Select(n)
-	a.win.Invalidate()
+func (a *App) drainActions() {
+	for {
+		select {
+		case fn := <-a.actions:
+			fn()
+		default:
+			return
+		}
+	}
+}
+
+// openSQLite connects to a SQLite file and loads its catalog asynchronously.
+func (a *App) openSQLite(path string) {
+	a.Go(func(ctx context.Context) {
+		c, err := sqlite.Open(ctx, path)
+		if err != nil {
+			a.postConnErr(err)
+			return
+		}
+		nodes, err := c.Catalog(ctx)
+		if err != nil {
+			c.Close()
+			a.postConnErr(err)
+			return
+		}
+		a.connSeq++
+		id := strconv.Itoa(a.connSeq)
+		label := filepath.Base(path)
+		a.post(func() {
+			a.state.OpenConn(c, id, label, nodes)
+			a.recents.Add("sqlite", path, label)
+			_ = a.recents.Save()
+			a.win.Invalidate()
+		})
+	})
+}
+
+func (a *App) postConnErr(err error) {
+	msg := err.Error()
+	a.post(func() {
+		a.statusbar.ShowMessage(msg, true)
+		a.win.Invalidate()
+	})
+}
+
+// loadPages fetches pages of the active stream sequentially until short page,
+// cap, cancellation, or a newer generation. Cache prefetch runs ±2 ahead.
+func (a *App) loadPages(node db.Node, sortCol string, dir db.SortDir, filter, connID string, gen int) {
+	key := db.CacheKey{ConnID: connID, Table: nodeKey(node), SortCol: sortCol, SortDir: dir, Filter: filter}
+	a.Go(func(ctx context.Context) {
+		for p := 0; p < maxPages; p++ {
+			t0 := time.Now()
+			pg, err := a.cache.Get(ctx, key, p)
+			ms := time.Since(t0).Milliseconds()
+			if ctx.Err() != nil || a.state.Gen() != gen {
+				return
+			}
+			if err != nil {
+				msg := err.Error()
+				a.post(func() { a.state.SetLoadError(gen, msg); a.win.Invalidate() })
+				return
+			}
+			final := len(pg.Rows) < pageSize || p == maxPages-1
+			a.post(func() { a.state.AppendPage(gen, pg.Rows, ms, final); a.win.Invalidate() })
+			if final {
+				return
+			}
+		}
+	})
+}
+
+// restartStream re-issues the loader for the current selection and params.
+func (a *App) restartStream() {
+	gen := a.state.Refresh()
+	snap := a.state.Snapshot()
+	if !snap.HasSel || !snap.Connected {
+		return
+	}
+	a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
 }
 
 // SetTitle updates the window title, e.g. "FastView — chinook.db".
@@ -81,5 +213,5 @@ func (a *App) SetTitle(dataSource string) {
 	if dataSource != "" {
 		t = "FastView — " + dataSource
 	}
-	a.win.Option(app.Title(t))
+	a.win.Option(gioapp.Title(t))
 }
