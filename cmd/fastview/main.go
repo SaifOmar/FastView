@@ -17,9 +17,13 @@ func main() {
 		fmt.Println("fastview", version)
 		return
 	}
+	openArg := ""
+	if len(os.Args) > 1 {
+		openArg = os.Args[1]
+	}
 	go func() {
 		w := new(gioapp.Window)
-		if err := app.New(w).Run(); err != nil {
+		if err := app.New(w, openArg).Run(); err != nil {
 			fmt.Fprintln(os.Stderr, "fastview:", err)
 			os.Exit(1)
 		}
