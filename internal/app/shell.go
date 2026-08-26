@@ -100,6 +100,9 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		snap = a.state.Snapshot()
 		a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
 	}
+	for a.w.btnExport.Clicked(gtx) {
+		a.exportCSV()
+	}
 	return layout.UniformInset(theme.Sp12).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(material.Button(a.th, &a.w.btnOpen, "Open…").Layout),
