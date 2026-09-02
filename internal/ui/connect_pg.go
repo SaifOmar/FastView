@@ -121,7 +121,7 @@ func (c *ConnectPg) Form() PgConnParams {
 func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgProps) layout.Dimensions {
 	cardW := min(gtx.Constraints.Max.X-gtx.Dp(unit.Dp(32)), gtx.Dp(unit.Dp(480)))
 	x := max((gtx.Constraints.Max.X-cardW)/2, 0)
-	center := op.Offset(image.Pt(x, gtx.Constraints.Max.Y/10)).Push(gtx.Ops)
+	maxY := gtx.Constraints.Max.Y
 
 	// Every element anchors itself with push/pop from the card origin: the
 	// label helper advances the pen by its width, so any uncontained draw
@@ -132,14 +132,25 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 		t.Pop()
 	}
 
+	// Record the card layout to measure its height, then center vertically
+	// (matching the SQLite card's centering approach).
+	macro := op.Record(gtx.Ops)
+
 	at(0, func() {
 		drawClippedLabel(gtx, mt, labelOpts{
+			txt: "FASTVIEW", face: font.Font{}, size: theme.SizeCaption,
+			color: theme.Accent, w: cardW, h: gtx.Dp(theme.Sp16),
+		})
+	})
+	eyebrowH := gtx.Dp(theme.Sp16)
+	at(eyebrowH, func() {
+		drawClippedLabel(gtx, mt, labelOpts{
 			txt: "Connect to PostgreSQL", face: theme.FaceTitle, size: theme.SizeTitle,
-			color: theme.Text, w: cardW, h: gtx.Dp(theme.GridHeaderH),
+			color: theme.Text, w: cardW, h: gtx.Dp(theme.Sp24),
 		})
 	})
 
-	y := gtx.Dp(theme.SidebarItemH) + gtx.Dp(theme.Sp8)
+	y := eyebrowH + gtx.Dp(theme.Sp24) + gtx.Dp(theme.Sp16)
 	fieldH := gtx.Dp(theme.SidebarItemH)
 	labelW := gtx.Dp(unit.Dp(80))
 	gapPx := gtx.Dp(unit.Dp(8))
@@ -158,8 +169,13 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 			stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(editorW, fieldH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 			paintRect(gtx, image.Pt(editorW, fieldH), theme.Surface)
 			stack.Pop()
-			strokeRRect(gtx, editorW, fieldH, gtx.Dp(theme.Radius), theme.Border)
+			borderCol := theme.Border
+			if gtx.Focused(e) {
+				borderCol = theme.Accent
+			}
+			strokeRRect(gtx, editorW, fieldH, gtx.Dp(theme.Radius), borderCol)
 			ed := material.Editor(mt, e, placeholder)
+			ed.Font = theme.FaceMono
 			ed.TextSize = theme.SizeBody
 			vt := op.Offset(image.Pt(gtx.Dp(theme.Sp8), (fieldH-gtx.Sp(theme.SizeBody))/2)).Push(gtx.Ops)
 			ed.Layout(gtx)
@@ -299,6 +315,10 @@ func (c *ConnectPg) Layout(gtx layout.Context, mt *material.Theme, p ConnectPgPr
 		})
 	}
 
+	call := macro.Stop()
+	top := max((maxY-y)/2, gtx.Dp(theme.Sp24))
+	center := op.Offset(image.Pt(x, top)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
 	center.Pop()
 	return layout.Dimensions{Size: gtx.Constraints.Max}
 }

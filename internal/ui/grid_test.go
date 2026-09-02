@@ -74,23 +74,35 @@ func TestNextSort(t *testing.T) {
 	}
 }
 
-func TestSortGlyph(t *testing.T) {
+func TestHasSortGlyph(t *testing.T) {
 	tests := []struct {
 		activeCol string
 		dir       db.SortDir
 		col       string
-		want      string
+		want      bool
 	}{
-		{"name", db.SortAsc, "name", " ▲"},
-		{"name", db.SortDesc, "name", " ▼"},
-		{"name", db.SortAsc, "age", ""},
-		{"name", db.SortNone, "name", ""},
-		{"", db.SortAsc, "name", ""},
+		{"name", db.SortAsc, "name", true},
+		{"name", db.SortDesc, "name", true},
+		{"name", db.SortAsc, "age", false},
+		{"name", db.SortNone, "name", false},
+		{"", db.SortAsc, "name", false},
 	}
 	for _, tt := range tests {
-		got := sortGlyph(tt.activeCol, tt.dir, tt.col)
+		got := hasSortGlyph(tt.activeCol, tt.dir, tt.col)
 		if got != tt.want {
-			t.Errorf("sortGlyph(%q, %d, %q) = %q, want %q", tt.activeCol, tt.dir, tt.col, got, tt.want)
+			t.Errorf("hasSortGlyph(%q, %d, %q) = %v, want %v", tt.activeCol, tt.dir, tt.col, got, tt.want)
 		}
+	}
+}
+
+func TestSortAsc(t *testing.T) {
+	if !sortAsc(db.SortAsc) {
+		t.Error("sortAsc(SortAsc) = false, want true")
+	}
+	if sortAsc(db.SortDesc) {
+		t.Error("sortAsc(SortDesc) = true, want false")
+	}
+	if sortAsc(db.SortNone) {
+		t.Error("sortAsc(SortNone) = true, want false")
 	}
 }

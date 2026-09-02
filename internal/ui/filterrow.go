@@ -15,6 +15,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -33,7 +34,8 @@ type FilterRowProps struct {
 type FilterRow struct {
 	editor widget.Editor
 
-	clearTag struct{}
+	clearTag   struct{}
+	clearHover bool
 
 	applied string // last fragment passed to OnFilter (Esc reverts to it)
 	Invalid bool   // set by SetInvalid; cleared by ClearInvalid/Esc/clear
@@ -148,15 +150,48 @@ func (f *FilterRow) Layout(gtx layout.Context, mt *material.Theme, p FilterRowPr
 	hit := clip.Rect{Max: image.Pt(clearW, h)}.Push(gtx.Ops)
 	event.Op(gtx.Ops, &f.clearTag)
 	pointer.CursorPointer.Add(gtx.Ops)
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &f.clearTag, Kinds: pointer.Enter | pointer.Leave})
+		if !ok {
+			break
+		}
+		e, isP := ev.(pointer.Event)
+		if !isP {
+			continue
+		}
+		switch e.Kind {
+		case pointer.Enter:
+			f.clearHover = true
+		case pointer.Leave:
+			f.clearHover = false
+		}
+	}
 	hit.Pop()
 	if f.editor.Len() > 0 {
-		xOpts := labelOpts{
-			txt: "✕", face: font.Font{}, size: theme.SizeCaption,
-			color: theme.TextDim, w: clearW, h: h,
+		clearColor := theme.TextDim
+		if f.clearHover {
+			clearColor = theme.Text
 		}
-		drawCenteredLabel(gtx, mt, xOpts)
+		// Draw clear X programmatically (Go fonts lack ✕ glyph).
+		cx := rowW - padR - clearW/2
+		cy := h / 2
+		drawCloseX(gtx, cx, cy, 4, clearColor)
 	}
 	cb.Pop()
 
 	return layout.Dimensions{Size: image.Pt(rowW, h)}
+}
+
+// LayoutWithSep draws the filter row with an optional bottom separator line
+// that visually separates it from the grid below.
+func (f *FilterRow) LayoutWithSep(gtx layout.Context, mt *material.Theme, p FilterRowProps, onFilter func(fragment string)) layout.Dimensions {
+	dims := f.Layout(gtx, mt, p, onFilter)
+	// 1px hairline at the bottom separates filter from grid.
+	line := op.Offset(image.Pt(0, dims.Size.Y-1)).Push(gtx.Ops)
+	hr := clip.Rect{Max: image.Pt(dims.Size.X, 1)}.Push(gtx.Ops)
+	paint.ColorOp{Color: theme.Border}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	hr.Pop()
+	line.Pop()
+	return dims
 }

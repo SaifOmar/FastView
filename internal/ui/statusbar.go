@@ -133,10 +133,11 @@ func (s *Statusbar) center(gtx layout.Context, mt *material.Theme, h int) layout
 	}
 	const lead = 8 // breathing room after the connection pill
 	op.Offset(image.Pt(lead, 0)).Add(gtx.Ops)
+	w := gtx.Constraints.Max.X - lead
 	drawClippedLabel(gtx, mt, labelOpts{
 		txt:  TruncateMiddle(s.msg, centerMaxChars),
 		face: font.Font{}, size: theme.SizeCaption,
-		color: applyAlpha(color, alpha), w: gtx.Constraints.Max.X - lead, h: h,
+		color: applyAlpha(color, alpha), w: w, h: h,
 	})
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
@@ -168,7 +169,7 @@ func (s *Statusbar) right(gtx layout.Context, mt *material.Theme, p StatusbarPro
 	opts.w = mw
 	drawClippedLabel(gtx, mt, opts)
 	stack.Pop()
-	return layout.Dimensions{Size: image.Pt(w+pad, h)}
+	return layout.Dimensions{Size: image.Pt(mw+pad, h)}
 }
 
 // TruncateMiddle shortens s to at most max runes by keeping both ends and

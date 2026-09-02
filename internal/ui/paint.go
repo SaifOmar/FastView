@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 
+	gf32 "gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -118,4 +119,74 @@ func strokeRRect(gtx layout.Context, w, h, radius int, c colorNRGBA) {
 	paint.ColorOp{Color: c}.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
 	stroke.Pop()
+}
+
+// drawChevron draws a small filled triangle at (x, cy) pointing right (collapsed)
+// or down (expanded). The triangle is vertically centered at cy with the given size.
+func drawChevron(gtx layout.Context, x, cy, size int, collapsed bool, col colorNRGBA) {
+	half := size / 2
+	var path clip.Path
+	path.Begin(gtx.Ops)
+	if collapsed {
+		// Right-pointing triangle: ▸
+		path.MoveTo(gf32.Point{X: float32(x), Y: float32(cy - half)})
+		path.LineTo(gf32.Point{X: float32(x + size), Y: float32(cy)})
+		path.LineTo(gf32.Point{X: float32(x), Y: float32(cy + half)})
+	} else {
+		// Down-pointing triangle: ▾
+		path.MoveTo(gf32.Point{X: float32(x - half), Y: float32(cy)})
+		path.LineTo(gf32.Point{X: float32(x), Y: float32(cy + half)})
+		path.LineTo(gf32.Point{X: float32(x + half), Y: float32(cy)})
+	}
+	path.Close()
+	defer clip.Outline{Path: path.End()}.Op().Push(gtx.Ops).Pop()
+	paint.ColorOp{Color: col}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+}
+
+// drawSortArrow draws a filled triangle pointing up (asc) or down (desc)
+// at (x, cy) with the given size and color.
+func drawSortArrow(gtx layout.Context, x, cy, size int, asc bool, col colorNRGBA) {
+	half := size / 2
+	var path clip.Path
+	path.Begin(gtx.Ops)
+	if asc {
+		// Up-pointing triangle: ▲
+		path.MoveTo(gf32.Point{X: float32(x), Y: float32(cy - half)})
+		path.LineTo(gf32.Point{X: float32(x + half), Y: float32(cy + half)})
+		path.LineTo(gf32.Point{X: float32(x - half), Y: float32(cy + half)})
+	} else {
+		// Down-pointing triangle: ▼
+		path.MoveTo(gf32.Point{X: float32(x - half), Y: float32(cy - half)})
+		path.LineTo(gf32.Point{X: float32(x + half), Y: float32(cy - half)})
+		path.LineTo(gf32.Point{X: float32(x), Y: float32(cy + half)})
+	}
+	path.Close()
+	defer clip.Outline{Path: path.End()}.Op().Push(gtx.Ops).Pop()
+	paint.ColorOp{Color: col}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+}
+
+// drawCloseX draws two crossed lines forming an X at (x, cy) with given half-size and color.
+func drawCloseX(gtx layout.Context, x, cy, half int, col colorNRGBA) {
+	w := float32(gtx.Dp(unit.Dp(1)))
+	// Line from top-left to bottom-right
+	var p1 clip.Path
+	p1.Begin(gtx.Ops)
+	p1.MoveTo(gf32.Point{X: float32(x - half), Y: float32(cy - half)})
+	p1.LineTo(gf32.Point{X: float32(x + half), Y: float32(cy + half)})
+	p1.Close()
+	defer clip.Stroke{Path: p1.End(), Width: w}.Op().Push(gtx.Ops).Pop()
+	paint.ColorOp{Color: col}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+
+	// Line from top-right to bottom-left
+	var p2 clip.Path
+	p2.Begin(gtx.Ops)
+	p2.MoveTo(gf32.Point{X: float32(x + half), Y: float32(cy - half)})
+	p2.LineTo(gf32.Point{X: float32(x - half), Y: float32(cy + half)})
+	p2.Close()
+	defer clip.Stroke{Path: p2.End(), Width: w}.Op().Push(gtx.Ops).Pop()
+	paint.ColorOp{Color: col}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
 }

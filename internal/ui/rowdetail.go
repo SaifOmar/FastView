@@ -108,14 +108,14 @@ func (d *RowDetail) header(gtx layout.Context, mt *material.Theme, p RowDetailPr
 	if d.closeHover {
 		paintRect(gtx, image.Pt(closeW, h), theme.SurfaceHi)
 	}
-	xOpts := labelOpts{
-		txt: "✕", face: font.Font{}, size: theme.SizeBody,
-		color: theme.TextDim, w: closeW, h: h,
-	}
+	// Draw close X programmatically (Go fonts lack ✕ glyph).
+	xColor := theme.TextDim
 	if d.closeHover {
-		xOpts.color = theme.Text
+		xColor = theme.Text
 	}
-	drawCenteredLabel(gtx, mt, xOpts)
+	cx := closeW / 2
+	cy := h / 2
+	drawCloseX(gtx, cx, cy, 5, xColor)
 	cz.Pop()
 
 	stack.Pop()

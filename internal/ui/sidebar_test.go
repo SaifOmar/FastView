@@ -36,7 +36,7 @@ func TestFlattenGrouping(t *testing.T) {
 			groups = append(groups, r.label)
 		}
 	}
-	want := []string{"Tables ▾", "Views ▾", "Indexes ▾"}
+	want := []string{"Tables", "Views", "Indexes"}
 	if len(groups) != len(want) {
 		t.Fatalf("groups = %v, want %v", groups, want)
 	}

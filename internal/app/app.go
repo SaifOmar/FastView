@@ -76,13 +76,14 @@ func New(win *gioapp.Window, openArg string) *App {
 	return a
 }
 
-// newTheme builds the material theme with FastView's Hermes-aligned palette
+// newTheme builds the material theme with FastView's warm dark palette
 // so stock widgets (buttons, editors) match the custom-painted chrome.
 func newTheme() *material.Theme {
 	th := material.NewTheme()
-	th.Palette.ContrastBg = color.NRGBA(theme.SurfaceHi)
-	th.Palette.ContrastFg = color.NRGBA(theme.Text)
+	th.Palette.Bg = color.NRGBA(theme.Bg)
 	th.Palette.Fg = color.NRGBA(theme.Text)
+	th.Palette.ContrastBg = color.NRGBA(theme.Accent)
+	th.Palette.ContrastFg = color.NRGBA(theme.Bg)
 	return th
 }
 

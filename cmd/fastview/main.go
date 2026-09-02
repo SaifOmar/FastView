@@ -27,6 +27,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "fastview:", err)
 			os.Exit(1)
 		}
+		os.Exit(0)
 	}()
 	gioapp.Main()
 }

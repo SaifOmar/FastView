@@ -6,6 +6,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
@@ -98,7 +100,7 @@ func FormatCell(col db.Column, raw []byte) (txt string, isNull bool) {
 func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layout.Dimensions {
 	widths := DefaultWidths(p.Columns)
 
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return g.header(gtx, mt, p, widths)
 		}),
@@ -113,6 +115,34 @@ func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layou
 			return dims
 		}),
 	)
+
+	// Horizontal scroll fade: when columns extend past the viewport, draw a
+	// subtle gradient fade at the right edge so users know there's more data.
+	totalW := 0
+	for _, w := range widths {
+		totalW += gtx.Dp(w)
+	}
+	if totalW > dims.Size.X && dims.Size.X > 0 {
+		fadeW := gtx.Dp(unit.Dp(24))
+		fadeLeft := dims.Size.X - fadeW
+		stack := clip.Rect{
+			Min: image.Pt(fadeLeft, 0),
+			Max: image.Pt(dims.Size.X, dims.Size.Y),
+		}.Push(gtx.Ops)
+		for i := 0; i < fadeW; i++ {
+			alpha := uint8(float64(i) / float64(fadeW) * float64(theme.Bg.A))
+			row := clip.Rect{
+				Min: image.Pt(i, 0),
+				Max: image.Pt(i+1, dims.Size.Y),
+			}.Push(gtx.Ops)
+			paint.ColorOp{Color: color.NRGBA{R: theme.Bg.R, G: theme.Bg.G, B: theme.Bg.B, A: alpha}}.Add(gtx.Ops)
+			paint.PaintOp{}.Add(gtx.Ops)
+			row.Pop()
+		}
+		stack.Pop()
+	}
+
+	return dims
 }
 
 func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, widths []unit.Dp) layout.Dimensions {
@@ -132,8 +162,8 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 		tag := colTag(i)
 
 		labelColor := theme.TextDim
-		glyph := sortGlyph(p.SortCol, p.SortDir, col.Name)
-		if glyph != "" {
+		activeSort := hasSortGlyph(p.SortCol, p.SortDir, col.Name)
+		if activeSort {
 			labelColor = theme.Accent // active sort column in Accent (ui.md §4.1)
 		}
 		if g.hoverCol == i {
@@ -143,9 +173,15 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 			}
 		}
 		drawClippedLabel(gtx, mt, labelOpts{
-			txt: col.Name + glyph, face: font.Font{}, size: theme.SizeCaption,
-			color: labelColor, w: wpx, h: h,
+			txt: col.Name, face: font.Font{}, size: theme.SizeCaption,
+			color: labelColor, w: wpx - sortArrowSize - gtx.Dp(theme.Sp4), h: h,
 		})
+		// Draw sort arrow programmatically (Go fonts lack ▲/▼ glyphs).
+		if activeSort {
+			cy := h / 2
+			cx := x + wpx - sortArrowSize - gtx.Dp(theme.Sp4)/2
+			drawSortArrow(gtx, cx, cy, sortArrowSize, sortAsc(p.SortDir), theme.Accent)
+		}
 
 		event.Op(gtx.Ops, tag)
 		pointer.CursorPointer.Add(gtx.Ops)
@@ -169,16 +205,16 @@ func NextSort(cur db.SortDir) db.SortDir {
 	}
 }
 
-// sortGlyph returns the " ▲"/" ▼" glyph for the active sort column, else "".
-func sortGlyph(activeCol string, dir db.SortDir, col string) string {
-	if col != activeCol || dir == db.SortNone {
-		return ""
-	}
-	if dir == db.SortAsc {
-		return " ▲"
-	}
-	return " ▼"
+// sortArrowSize is the pixel size of the drawn sort arrow triangles.
+const sortArrowSize = 7
+
+// hasSortGlyph reports whether the column is the active sort column.
+func hasSortGlyph(activeCol string, dir db.SortDir, col string) bool {
+	return col == activeCol && dir != db.SortNone
 }
+
+// sortAsc reports whether the active sort direction is ascending.
+func sortAsc(dir db.SortDir) bool { return dir == db.SortAsc }
 
 type colTag int
 

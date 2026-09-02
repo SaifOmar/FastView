@@ -73,6 +73,8 @@ func (a *App) layoutConnectScreen(gtx layout.Context) layout.Dimensions {
 	for i, r := range recs {
 		entries[i] = ui.RecentEntry{Kind: r.Kind, Path: r.Path}
 	}
+	// Fill the entire window background before centering the card.
+	fillRect(gtx, theme.Bg)
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		// 512 so the card lands at its 480px spec width with 16px margins;
 		// the card centers itself vertically inside (ui.md §4.3).
@@ -120,12 +122,17 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 			h := gtx.Dp(unit.Dp(28))
 			gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
 			bg := theme.SurfaceHi
-			if enabled && c.Hovered() {
+			if enabled && c.Pressed() {
+				bg = theme.Accent
+			} else if enabled && c.Hovered() {
 				bg = theme.Border
 			}
 			fg := theme.TextDim // disabled affordance until data is loaded
 			if enabled {
 				fg = theme.Text
+			}
+			if enabled && c.Pressed() {
+				fg = theme.Bg
 			}
 			// Clickable owns the full button rect — no dead margin ring.
 			c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -266,7 +273,7 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 
 func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		return a.filterRow.Layout(gtx, a.th, ui.FilterRowProps{
+		return a.filterRow.LayoutWithSep(gtx, a.th, ui.FilterRowProps{
 			Invalid: a.filterRow.Invalid,
 		}, func(fragment string) {
 			gen, err := a.state.SetFilter(fragment, db.ValidateFilterFor)

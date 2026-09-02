@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"os"
 
 	"gioui.org/font"
@@ -183,17 +184,26 @@ func (c *Connect) layoutCard(gtx layout.Context, mt *material.Theme, p ConnectPr
 	y += gtx.Dp(theme.Sp16)
 	btnY := y
 	enabled := c.editor.Text() != "" && c.errMsg == ""
-	bg, labelColor := theme.SurfaceHi, theme.TextFaint
-	if enabled {
-		bg, labelColor = theme.Accent, theme.Bg
-	}
+
 	seg(btnY, func() {
 		c.open.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			bg, labelColor := theme.SurfaceHi, theme.TextFaint
+			borderCol := theme.Border
+			if enabled {
+				bg, labelColor, borderCol = theme.Accent, theme.Bg, theme.Accent
+				if c.open.Pressed() {
+					bg = theme.Error // pressed state
+				} else if c.open.Hovered() {
+					// Brighten accent on hover
+					bg = color.NRGBA{R: 0xF9, G: 0xD8, B: 0x74, A: 0xFF}
+				}
+			}
 			stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 			paintRect(gtx, image.Pt(btnW, btnH), bg)
 			stack.Pop()
+			strokeRRect(gtx, btnW, btnH, gtx.Dp(theme.Radius), borderCol)
 			drawCenteredLabel(gtx, mt, labelOpts{
-				txt: "Open", face: font.Font{}, size: theme.SizeBody,
+				txt: "Open", face: theme.FaceTitle, size: theme.SizeBody,
 				color: labelColor, w: btnW, h: btnH,
 			})
 			return layout.Dimensions{Size: image.Pt(btnW, btnH)}

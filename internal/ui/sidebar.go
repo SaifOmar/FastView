@@ -40,15 +40,16 @@ const (
 
 // sidebarRow is one flattened line of the tree for a frame.
 type sidebarRow struct {
-	key     string // stable identity: group label / "schema.name" / item#childIdx
-	kind    rowKind
-	depth   int
-	label   string
-	dim     string // schema prefix rendered TextDim, if any
-	right   string // EstRows hint, right-aligned faint
-	node    db.Node
-	child   string // child type label when kind == rowChild
-	spinner bool   // show loading spinner instead of chevron
+	key       string // stable identity: group label / "schema.name" / item#childIdx
+	kind      rowKind
+	depth     int
+	label     string
+	dim       string // schema prefix rendered TextDim, if any
+	right     string // EstRows hint, right-aligned faint
+	node      db.Node
+	child     string // child type label when kind == rowChild
+	spinner   bool   // show loading spinner instead of chevron
+	collapsed bool   // for rowGroup: whether the group is collapsed
 }
 
 var groupOrder = []struct {
@@ -79,7 +80,7 @@ func (s *Sidebar) flatten(p SidebarProps) []sidebarRow {
 		}
 		rows = append(rows, sidebarRow{
 			key: g.label, kind: rowGroup, depth: 0,
-			label: g.label + chevron(s.collapsedGroups[g.label]),
+			label: g.label, collapsed: s.collapsedGroups[g.label],
 		})
 		if s.collapsedGroups[g.label] {
 			continue
@@ -123,20 +124,24 @@ func (s *Sidebar) flatten(p SidebarProps) []sidebarRow {
 	return rows
 }
 
-func chevron(collapsed bool) string {
-	if collapsed {
-		return " ▸"
-	}
-	return " ▾"
-}
+// chevronSize is the pixel size of the drawn chevron triangles.
+const chevronSize = 8
 
 // formatEstRows renders a compact row estimate ("1k", "1.2k", "3.4M").
 func formatEstRows(n int64) string {
 	switch {
 	case n >= 1_000_000:
-		return fmt.Sprintf("%gM", float64(n)/1_000_000)
+		v := float64(n) / 1_000_000
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10) + "M"
+		}
+		return fmt.Sprintf("%.1fM", v)
 	case n >= 1000:
-		return fmt.Sprintf("%gk", float64(n)/1000)
+		v := float64(n) / 1000
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10) + "k"
+		}
+		return fmt.Sprintf("%.1fk", v)
 	default:
 		return strconv.FormatInt(n, 10)
 	}
@@ -232,6 +237,26 @@ func (s *Sidebar) drawRow(gtx layout.Context, mt *material.Theme, p SidebarProps
 	}
 
 	in := op.Offset(image.Pt(gtx.Dp(theme.Sp8)*r.depth, 0)).Push(gtx.Ops)
+
+	// Draw programmatic chevron for group rows (Go fonts lack ▸/▾ glyphs).
+	if r.kind == rowGroup {
+		cy := h / 2
+		cx := gtx.Dp(theme.Sp8) + chevronSize/2
+		chevronCol := theme.TextFaint
+		if s.hoverKey == r.key {
+			chevronCol = theme.TextDim
+		}
+		drawChevron(gtx, cx, cy, chevronSize, r.collapsed, chevronCol)
+		// Shift label right to make room for the chevron.
+		chevronSpace := gtx.Dp(theme.Sp8) + chevronSize + gtx.Dp(theme.Sp4)
+		in.Pop()
+		in = op.Offset(image.Pt(gtx.Dp(theme.Sp8)*r.depth+chevronSpace, 0)).Push(gtx.Ops)
+		avail -= chevronSpace
+		if avail < gtx.Dp(theme.Sp24) {
+			avail = gtx.Dp(theme.Sp24)
+		}
+	}
+
 	if r.dim != "" {
 		// Schema prefix takes its measured width (+4px gap), not a fixed
 		// column, so names align right after it.
@@ -296,15 +321,16 @@ func (s *Sidebar) handleEvents(gtx layout.Context, p SidebarProps, rows []sideba
 				if !known {
 					continue
 				}
-				switch r.kind {
-				case rowGroup:
-					s.ToggleGroup(r.key)
-				case rowItem:
-					// Single-click selects AND loads (ui.md §4.2).
-					if p.OnSelect != nil {
-						p.OnSelect(r.node)
-					}
+			switch r.kind {
+			case rowGroup:
+				s.ToggleGroup(r.key)
+			case rowItem:
+				// Click toggles children AND selects the node (ui.md §4.2).
+				s.expandedNodes[r.key] = !s.expandedNodes[r.key]
+				if p.OnSelect != nil {
+					p.OnSelect(r.node)
 				}
+			}
 			}
 		}
 	}
