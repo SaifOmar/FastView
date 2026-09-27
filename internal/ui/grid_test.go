@@ -383,44 +383,55 @@ func TestParseEditValue(t *testing.T) {
 	}
 }
 
-func TestBeginEndEdit(t *testing.T) {
+// A pending gesture must be reported exactly once. Reading the field and
+// clearing only one of its coordinates is what made the context menu open on
+// its own: a zero-valued Row reads as "row 0", not "nothing pending".
+func TestPendingRequestsAreOneShot(t *testing.T) {
 	g := NewGrid()
-	if g.Editing() {
-		t.Error("a fresh grid reports an edit in progress")
+
+	if _, ok := g.TakePendingMenu(); ok {
+		t.Error("a fresh grid reported a pending menu request")
 	}
-	if r, c := g.EditPos(); r != -1 || c != -1 {
-		t.Errorf("EditPos on a fresh grid = (%d, %d), want (-1, -1)", r, c)
+	if _, ok := g.TakePendingEdit(); ok {
+		t.Error("a fresh grid reported a pending edit request")
+	}
+	if _, ok := g.TakePendingCursor(); ok {
+		t.Error("a fresh grid reported a pending cursor request")
 	}
 
-	g.BeginEdit(CellEdit{Row: 3, Col: 2, Value: []byte("old")}, true)
-	if !g.Editing() {
-		t.Fatal("BeginEdit did not open the editor")
+	// Simulate the three gestures setting their flags.
+	g.pendingMenu, g.hasMenu = GridTarget{Row: 2, Col: 1}, true
+	g.pendingEdit, g.hasEdit = GridTarget{Row: 2, Col: 1, Replace: true}, true
+	g.pendingCur, g.hasCursor = GridTarget{Row: 2, Col: 1}, true
+
+	// Read all three: the first round gets the values.
+	mt, ok := g.TakePendingMenu()
+	if !ok || mt.Row != 2 || mt.Col != 1 {
+		t.Fatalf("TakePendingMenu = (%+v, %v), want row 2 col 1", mt, ok)
 	}
-	if r, c := g.EditPos(); r != 3 || c != 2 {
-		t.Errorf("EditPos = (%d, %d), want (3, 2)", r, c)
+	et, ok := g.TakePendingEdit()
+	if !ok || et.Row != 2 || !et.Replace {
+		t.Fatalf("TakePendingEdit = (%+v, %v), want row 2 Replace", et, ok)
 	}
-	if _, committed := g.EndEdit(true); !committed {
-		t.Error("EndEdit(true) did not report a commit")
-	}
-	if g.Editing() {
-		t.Error("EndEdit left the editor open")
+	ct, ok := g.TakePendingCursor()
+	if !ok || ct.Row != 2 {
+		t.Fatalf("TakePendingCursor = (%+v, %v), want row 2", ct, ok)
 	}
 
-	g.BeginEdit(CellEdit{Row: 0, Col: 0}, false)
-	if _, committed := g.EndEdit(false); committed {
-		t.Error("EndEdit(false) reported a commit")
+	// The second round must get nothing. This is the bug: with the old
+	// clear-one-coordinate scheme, a zero-valued Row read as "row 0" and the
+	// shell treated it as a fresh gesture every frame.
+	if _, ok := g.TakePendingMenu(); ok {
+		t.Error("a menu request was reported twice")
+	}
+	if _, ok := g.TakePendingEdit(); ok {
+		t.Error("an edit request was reported twice")
+	}
+	if _, ok := g.TakePendingCursor(); ok {
+		t.Error("a cursor request was reported twice")
 	}
 }
 
-func TestEndEditWithoutBegin(t *testing.T) {
-	g := NewGrid()
-	if _, committed := g.EndEdit(true); committed {
-		t.Error("EndEdit committed an edit that was never opened")
-	}
-}
-
-// CellAt decides which cell a right-click targets, so a delete aimed at one row
-// must never land on another.
 func TestCellAt(t *testing.T) {
 	g := NewGrid()
 	g.metric = px                       // 1:1, so dp == px in the expectations

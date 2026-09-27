@@ -104,14 +104,18 @@ type Grid struct {
 	lastPressRow int
 	hoverCol     int // header column under the pointer, -1 = none
 
-	// PendingEdit and PendingMenu are one-frame requests from a mouse gesture
-	// to the shell (P5-C3). The grid is a renderer and does not start an edit or
+	// pendingEdit and pendingMenu are one-shot requests from a mouse gesture to
+	// the shell (P5-C3). The grid is a renderer and does not start an edit or
 	// open a menu itself: the shell owns the write path, the editor's Gio focus,
-	// and the menu's dismissal. RowValid false means "nothing pending".
-	PendingEdit GridTarget
-	PendingMenu GridTarget
-	RowValid    bool
-	MenuValid   bool
+	// and the menu's dismissal. They are consumed via TakePendingEdit /
+	// TakePendingMenu, which is the only way to read them — a bare field would
+	// be re-read every frame and fire the request forever.
+	pendingEdit GridTarget
+	pendingMenu GridTarget
+	pendingCur  GridTarget
+	hasEdit     bool
+	hasMenu     bool
+	hasCursor   bool
 
 	// Column widths, per table, for the session (ui.md §4.1: in memory, never
 	// on disk). Keyed by GridProps.TableKey so switching tables restores what
@@ -123,14 +127,9 @@ type Grid struct {
 	drag      resizeDrag
 	hoverGrip int // column edge under the pointer, -1 = none
 
-	// Inline cell editor (P5-C2). One editor for the whole grid, since only one
-	// cell can be edited at a time; editing says which.
-	editor     widget.Editor
-	editing    bool // an edit is in progress; the shell drives commit/cancel
-	editRow    int
-	editCol    int
-	editStart  string // the value the edit began with, for cancel-to-revert
-	editCancel bool   // a cancel is pending; the editor still needs the event
+	// The grid owns no editor: cell editing lives in ui.EditorBar, the always
+	// visible footer strip (P5-C4). The grid only reports which cell a gesture
+	// hit, and the shell drives the field.
 
 	// Last frame's geometry, kept so EnsureCellVisible can be called outside
 	// Layout (before it, since the scroller reads Position during layout).
@@ -165,30 +164,33 @@ func NewGrid() *Grid {
 		hoverCol:  -1,
 		hoverGrip: -1,
 		drag:      resizeDrag{col: -1},
-		editRow:   -1,
-		editCol:   -1,
 	}
-	g.PendingEdit.Col = -1
-	g.PendingMenu.Col = -1
-	g.editor.SingleLine = true
-	g.editor.Submit = true
 	return g
 }
 
-// CellEdit identifies the cell an inline edit targets. The shell decides what is
-// editable; the grid only knows where the editor goes.
-type CellEdit struct {
-	Row, Col int
-	// Value is the current cell bytes, or nil for SQL NULL. The editor shows
-	// "NULL" for nil rather than an empty box, so a blank editor is never
-	// ambiguous about what committing it would write.
-	Value []byte
-	// Nullable reports whether SQL NULL is an allowed value for this column,
-	// which decides whether the NULL token is honoured.
-	Nullable bool
-	// ReadOnly marks a cell that cannot be edited at all — a BLOB column, or a
-	// column of a table with no writable identity.
-	ReadOnly bool
+// TakePendingEdit consumes a double-click's edit request. The ok return is the
+// only signal that one exists: reading a field and clearing one of its
+// coordinates was the bug that made the context menu open on its own, because a
+// zero-valued Row reads as "row 0" rather than "nothing pending".
+func (g *Grid) TakePendingEdit() (GridTarget, bool) {
+	t, ok := g.pendingEdit, g.hasEdit
+	g.pendingEdit, g.hasEdit = GridTarget{}, false
+	return t, ok
+}
+
+// TakePendingMenu consumes a right-click's menu request. As with TakePendingEdit,
+// ok is the only reliable signal that one exists.
+func (g *Grid) TakePendingMenu() (GridTarget, bool) {
+	t, ok := g.pendingMenu, g.hasMenu
+	g.pendingMenu, g.hasMenu = GridTarget{}, false
+	return t, ok
+}
+
+// TakePendingCursor consumes a single click's cell-cursor move (P5-C4).
+func (g *Grid) TakePendingCursor() (GridTarget, bool) {
+	t, ok := g.pendingCur, g.hasCursor
+	g.pendingCur, g.hasCursor = GridTarget{}, false
+	return t, ok
 }
 
 // EditableCell reports whether a column can be edited at all. BLOB and binary
@@ -199,44 +201,6 @@ func EditableCell(col db.Column) bool {
 	t := strings.ToUpper(col.DBType)
 	return !strings.Contains(t, "BLOB") && !strings.Contains(t, "BINARY")
 }
-
-// BeginEdit opens the inline editor on a cell. prefill seeds it with the
-// current value; pass false to start from an empty box (type-to-replace).
-func (g *Grid) BeginEdit(e CellEdit, prefill bool) {
-	g.editor.SingleLine = true
-	g.editor.Submit = true
-	g.editing, g.editRow, g.editCol = true, e.Row, e.Col
-	g.editStart = string(e.Value)
-	if prefill {
-		g.editor.SetText(string(e.Value))
-	} else {
-		g.editor.SetText("")
-	}
-}
-
-// EndEdit closes the editor and reports the text with whether it should be
-// committed. committed is false when the edit was cancelled.
-func (g *Grid) EndEdit(commit bool) (text string, committed bool) {
-	if !g.editing {
-		return "", false
-	}
-	text = g.editor.Text()
-	g.editing = false
-	g.editRow, g.editCol = -1, -1
-	return text, commit
-}
-
-// Editing reports whether an inline edit is in progress, so the shell can route
-// keys to the editor instead of the grid.
-func (g *Grid) Editing() bool { return g.editing }
-
-// EditPos returns the row and column under edit, or (-1, -1) when closed.
-func (g *Grid) EditPos() (int, int) { return g.editRow, g.editCol }
-
-// EditorTag is the focus tag for the inline editor. The shell hands it to Gio
-// when an edit begins and clears focus when it ends, so arrow keys are not
-// typed into the cell.
-func (g *Grid) EditorTag() event.Tag { return &g.editor }
 
 // Editable reports whether the column at index i is editable, so the shell can
 // refuse a write with a message instead of opening an editor that cannot commit.
@@ -493,6 +457,11 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 		if activeSort {
 			labelColor = theme.Accent // active sort column in Accent (ui.md §4.1)
 		}
+		// The selected column is tinted in the header too, so the highlight
+		// reads as one column rather than as a stripe in the body only.
+		if p.Focused && p.Col == i {
+			paintRect(gtx, image.Pt(wpx, h), theme.SurfaceHi)
+		}
 		if g.hoverCol == i {
 			paintRect(gtx, image.Pt(wpx, h), theme.SurfaceHi) // hover tint (snap per ui.md §6)
 			if labelColor == theme.TextDim {
@@ -746,17 +715,20 @@ func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths [
 		} else {
 			opts.txt = txt
 		}
-		// The cell being edited is drawn by the editor, not a label.
-		if g.editing && i == g.editRow && c == g.editCol {
-			g.drawCellEditor(gtx, mt, wpx, h, raw)
-			x += wpx
-			continue
-		}
 		drawClippedLabel(gtx, mt, opts)
+		// Column highlight: the selected column is tinted down its whole
+		// height, the way a focused field reads in a web table. Painted before
+		// the row's selection tint so the selected row's own colour wins where
+		// the two overlap.
+		if p.Focused && c == p.Col && !selected {
+			tint := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
+			paintRect(gtx, image.Pt(wpx, h), columnTint)
+			tint.Pop()
+		}
 		// Cell cursor: a 1px Accent ring around the focused cell of the
-		// selected row (ui.md §2 focus ring). Suppressed while editing that
-		// cell, where the editor's own outline takes over.
-		if p.Focused && selected && c == p.Col && !(g.editing && i == g.editRow && c == g.editCol) {
+		// selected row (ui.md §2 focus ring), so the exact cell is still
+		// identifiable inside the highlighted column.
+		if p.Focused && selected && c == p.Col {
 			ring := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
 			fillRing(gtx, wpx, h, 1, theme.Accent)
 			ring.Pop()
@@ -770,48 +742,6 @@ func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths [
 	stack.Pop()
 
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
-}
-
-// drawCellEditor paints the inline editor over one cell. raw is the cell's
-// current value, used only to decide whether to show the NULL hint while the
-// editor is still empty.
-//
-// The editor is single-line and clipped exactly like a data label, so an edit
-// cannot change the grid's geometry or push the row taller.
-func (g *Grid) drawCellEditor(gtx layout.Context, mt *material.Theme, w, h int, raw []byte) {
-	ed := material.Editor(mt, &g.editor, " ")
-	ed.Font = theme.FaceMono
-	ed.TextSize = theme.SizeMono
-	// A NULL cell shows the word NULL rather than an empty box, so committing
-	// an untouched editor is never ambiguous about what it would write.
-	if g.editor.Len() == 0 && raw == nil {
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: nullToken, face: theme.FaceMono, size: theme.SizeMono,
-			color: theme.TextFaint, italic: true, w: w, h: h,
-		})
-	}
-	vt := op.Offset(image.Pt(0, (h-gtx.Sp(theme.SizeMono))/2)).Push(gtx.Ops)
-	ed.Layout(gtx)
-	vt.Pop()
-}
-
-// DrainEditor consumes the editor's own events. It returns the committed text
-// when Enter was pressed, so the shell can commit and advance.
-func (g *Grid) DrainEditor(gtx layout.Context) (text string, submitted bool) {
-	return g.drainEditor(gtx)
-}
-
-func (g *Grid) drainEditor(gtx layout.Context) (text string, submitted bool) {
-	for {
-		ev, ok := g.editor.Update(gtx)
-		if !ok {
-			break
-		}
-		if sub, isSubmit := ev.(widget.SubmitEvent); isSubmit {
-			text, submitted = sub.Text, true
-		}
-	}
-	return text, submitted
 }
 
 // handleRowEvents routes clicks and double-clicks for rows visible this frame
@@ -848,8 +778,14 @@ func (g *Grid) handleRowEvents(gtx layout.Context, p GridProps, seen []rowTag) {
 			if p.OnSelect != nil {
 				p.OnSelect(i)
 			}
+			// A single click also moves the cell cursor to the column that was
+			// hit, so one click both selects the row and picks the field to edit
+			// (P5-C4). The editor bar follows the cursor, so the user clicks a
+			// cell and types — no separate "start editing" step.
+			g.pendingCur = GridTarget{Row: i, Col: g.colAt(int(e.Position.X))}
+			g.hasCursor = true
 			if now.Sub(g.lastPress) <= doubleClickWindow && g.lastPressRow == i {
-				g.PendingEdit = GridTarget{
+				g.pendingEdit = GridTarget{
 					Row: i,
 					Col: g.colAt(int(e.Position.X)),
 					// A double-click replaces the cell, the way a spreadsheet
@@ -857,6 +793,7 @@ func (g *Grid) handleRowEvents(gtx layout.Context, p GridProps, seen []rowTag) {
 					// the editor to reach.
 					Replace: true,
 				}
+				g.hasEdit = true
 				g.lastPress = time.Time{}
 			} else {
 				g.lastPress = now
@@ -912,7 +849,8 @@ func (g *Grid) handleBodyEvents(gtx layout.Context) {
 		if !resolved {
 			continue
 		}
-		g.PendingMenu = t
+		g.pendingMenu = t
+		g.hasMenu = true
 	}
 }
 

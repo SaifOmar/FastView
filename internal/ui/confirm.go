@@ -201,25 +201,39 @@ func (c *ConfirmPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dim
 	// reading-order start of the pair.
 	rowY := cardH - btnH - pad
 	cancelOff := op.Offset(image.Pt(w-2*pad-2*btnW-gtx.Dp(theme.Sp8), rowY)).Push(gtx.Ops)
-	c.button(gtx, mt, &c.cancel, cancelLabel, btnW, btnH, !c.focusConfirm, false)
-	if _, clicked := c.cancel.Update(gtx); clicked {
-		c.dismiss(gtx, false)
-	}
+	cancelClicked := c.button(gtx, mt, &c.cancel, cancelLabel, btnW, btnH, !c.focusConfirm, false)
 	cancelOff.Pop()
+	if cancelClicked {
+		c.dismiss(gtx, false)
+		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)}
+	}
 
 	confirmOff := op.Offset(image.Pt(w-pad-btnW, rowY)).Push(gtx.Ops)
-	c.button(gtx, mt, &c.confirm, confirmLabel, btnW, btnH, c.focusConfirm, p.Destructive)
-	if _, clicked := c.confirm.Update(gtx); clicked {
+	confirmClicked := c.button(gtx, mt, &c.confirm, confirmLabel, btnW, btnH, c.focusConfirm, p.Destructive)
+	confirmOff.Pop()
+	if confirmClicked {
 		c.dismiss(gtx, true)
 	}
-	confirmOff.Pop()
 
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)}
 }
 
-// button paints one dialog button. focused draws the Accent ring that matches
-// what Enter will do, so the keyboard and the pointer agree.
-func (c *ConfirmPanel) button(gtx layout.Context, mt *material.Theme, click *widget.Clickable, label string, w, h int, focused, destructive bool) {
+// button paints one dialog button and reports whether it was clicked.
+//
+// The order is Update-then-Layout, and both halves are load-bearing:
+//
+//   - Update is what consumes the click, so it must come first.
+//   - Layout is what registers the hit area (event.Op). Clickable.update
+//     synthesizes a click from gesture.Click events, which only reach a
+//     registered area — so painting by hand and calling Clicked afterwards draws
+//     the button correctly and never fires. That is why Delete and Cancel looked
+//     right and did nothing.
+//   - Layout calls update internally, so a Update *after* it finds the event
+//     already consumed. Calling the pair the other way round is the same bug.
+func (c *ConfirmPanel) button(gtx layout.Context, mt *material.Theme, click *widget.Clickable, label string, w, h int, focused, destructive bool) bool {
+	gtx.Constraints = layout.Exact(image.Pt(w, h))
+	_, clicked := click.Update(gtx)
+
 	bg := theme.SurfaceHi
 	fg := theme.Text
 	switch {
@@ -232,6 +246,10 @@ func (c *ConfirmPanel) button(gtx layout.Context, mt *material.Theme, click *wid
 	case click.Hovered():
 		bg = theme.Border
 	}
+	if click.Pressed() {
+		bg = theme.Border
+	}
+
 	click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 		paintRect(gtx, image.Pt(w, h), bg)
@@ -245,4 +263,5 @@ func (c *ConfirmPanel) button(gtx layout.Context, mt *material.Theme, click *wid
 		})
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
+	return clicked
 }

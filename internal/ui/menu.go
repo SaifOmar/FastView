@@ -23,6 +23,14 @@ import (
 	"fastview/internal/ui/theme"
 )
 
+// maxMenuW caps the card's width, and maxMenuText is the measurement ceiling for
+// a single label. A context menu is a compact popup: one long item name must not
+// stretch it into a full-width bar, the way a naive max-over-labels does.
+const (
+	maxMenuW    = unit.Dp(260)
+	maxMenuText = unit.Dp(220)
+)
+
 // MenuItem is one row of a ContextMenu.
 type MenuItem struct {
 	Label string
@@ -136,18 +144,32 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 	// Scrim: a catch-all behind the card, so the menu reads as floating rather
 	// than painted onto the grid. Lighter than the confirm dialog's, since a
 	// context menu is a transient gesture and not a decision point.
+	//
+	// It is also the dismissal target: clicking anywhere outside the card closes
+	// the menu. Without it a right-click could only be dismissed by Escape or by
+	// choosing an item, which is why it used to look stuck. It must NOT be a
+	// PassOp — Gio hands a pointer event to the topmost interested area, so a
+	// pass-through click would reach the grid and open a cell editor underneath.
+	event.Op(gtx.Ops, &c.scrimTag)
 	defer clip.Rect{Max: full}.Push(gtx.Ops).Pop()
 	paintRect(gtx, full, applyAlpha(theme.Bg, 0.35))
 
-	// Size to the content, then keep the card inside the window.
+	// Size to the widest actual content, then keep the card inside the window.
+	//
+	// A context menu is a compact popup, so the width is driven by the real
+	// measurements of this item set and nothing else: no stretch, and a cap so
+	// one long label cannot make a full-width bar out of the card.
 	rowH := gtx.Dp(unit.Dp(26))
 	padX := gtx.Dp(theme.Sp12)
-	w, h := 0, gtx.Dp(theme.Sp4)
+	gapX := gtx.Dp(theme.Sp16)
+	h := gtx.Dp(theme.Sp4)
+	textW := gtx.Dp(maxMenuText)
 	labels := make([]labelOpts, len(c.items))
+	widestLabel, widestShortcut := 0, 0
 	for i, it := range c.items {
 		opts := labelOpts{
 			txt: it.Label, face: font.Font{}, size: theme.SizeBody,
-			color: theme.Text, w: 1000, h: rowH,
+			color: theme.Text, w: textW, h: rowH,
 		}
 		if it.Disabled {
 			opts.color = theme.TextFaint
@@ -155,17 +177,17 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 			opts.color = theme.Error
 		}
 		labels[i] = opts
-		w = max(w, measureLabel(gtx, mt, opts)+padX*2)
+		widestLabel = max(widestLabel, measureLabel(gtx, mt, opts))
+		if it.Shortcut != "" {
+			widestShortcut = max(widestShortcut, measureLabel(gtx, mt, labelOpts{
+				txt: it.Shortcut, face: font.Font{}, size: theme.SizeCaption,
+				w: textW, h: rowH,
+			}))
+		}
 	}
-	for _, it := range c.items {
-		if it.Shortcut == "" {
-			continue
-		}
-		sc := labelOpts{
-			txt: it.Shortcut, face: font.Font{}, size: theme.SizeCaption,
-			color: theme.TextFaint, w: 1000, h: rowH,
-		}
-		w = max(w, measureLabel(gtx, mt, labels[0])+padX*3+measureLabel(gtx, mt, sc))
+	w := min(widestLabel+padX*2, gtx.Dp(maxMenuW))
+	if widestShortcut > 0 && w+widestShortcut+gapX <= gtx.Dp(maxMenuW) {
+		w += widestShortcut + gapX // shortcut column, right-aligned
 	}
 	h += rowH * len(c.items)
 
@@ -191,23 +213,25 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 
 	for i, it := range c.items {
 		if it.Disabled {
-			continue // no tag registered: a disabled row is inert, not just grey
+			continue // inert: no hit area is registered, so it cannot be clicked
 		}
 		row := op.Offset(image.Pt(0, gtx.Dp(theme.Sp4)+rowH*i)).Push(gtx.Ops)
-		// The Clickable's own Update gives the click; it is recorded rather than
-		// dispatched, for the reason in the Pending field.
-		if _, clicked := c.click[i].Update(gtx); clicked {
-			c.Pending, c.PendingValid = i, true
-			c.open = false
+
+		// Update first, then Layout for the painting — see ConfirmPanel.button
+		// for why the order is load-bearing. Layout registers the hit area;
+		// Update is what consumes the click. Doing it the other way round means
+		// the item draws correctly and never fires.
+		gtx.Constraints = layout.Exact(image.Pt(w, rowH))
+		_, clicked := c.click[i].Update(gtx)
+
+		bg := colorTransparent
+		switch {
+		case c.click[i].Pressed():
+			bg = theme.Border
+		case c.hover == i:
+			bg = theme.SurfaceHi
 		}
 		c.click[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			bg := colorTransparent
-			switch {
-			case c.click[i].Pressed():
-				bg = theme.Border
-			case c.hover == i:
-				bg = theme.SurfaceHi
-			}
 			if bg != colorTransparent {
 				paintRect(gtx, image.Pt(w, rowH), bg)
 			}
@@ -215,34 +239,27 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 			drawClippedLabel(gtx, mt, labels[i])
 			inner.Pop()
 			if it.Shortcut != "" {
-				sc := op.Offset(image.Pt(w-padX-measureLabel(gtx, mt, labelOpts{
-					txt: it.Shortcut, face: font.Font{}, size: theme.SizeCaption, w: 1000, h: rowH,
-				}), 0)).Push(gtx.Ops)
+				shortcutW := measureLabel(gtx, mt, labelOpts{
+					txt: it.Shortcut, face: font.Font{}, size: theme.SizeCaption,
+					w: textW, h: rowH,
+				})
+				sc := op.Offset(image.Pt(w-padX-shortcutW, 0)).Push(gtx.Ops)
 				drawClippedLabel(gtx, mt, labelOpts{
 					txt: it.Shortcut, face: font.Font{}, size: theme.SizeCaption,
-					color: theme.TextFaint, w: 1000, h: rowH,
+					color: theme.TextFaint, w: shortcutW, h: rowH,
 				})
 				sc.Pop()
 			}
 			return layout.Dimensions{Size: image.Pt(w, rowH)}
 		})
-		for {
-			ev, ok := gtx.Event(pointer.Filter{Target: &c.click[i], Kinds: pointer.Enter | pointer.Leave})
-			if !ok {
-				break
-			}
-			if e, isPointer := ev.(pointer.Event); isPointer {
-				switch e.Kind {
-				case pointer.Enter:
-					c.hover = i
-				case pointer.Leave:
-					if c.hover == i {
-						c.hover = -1
-					}
-				}
-			}
-		}
 		row.Pop()
+
+		// The click is reported, not dispatched: the shell runs it after layout,
+		// where its clipboard and editor calls have a layout.Context.
+		if clicked {
+			c.Pending, c.PendingValid = i, true
+			c.open = false
+		}
 	}
 	card.Pop()
 

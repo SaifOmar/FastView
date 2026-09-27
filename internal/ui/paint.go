@@ -24,6 +24,13 @@ var (
 	accent18         = theme.Accent
 	colorTransparent = color.NRGBA{} // true no-op fill; was Bg, which repainted panels
 	fontItalic       = font.Italic
+
+	// columnTint marks the selected column down its full height (P5-C4), the way
+	// a focused field reads in a web table. It is a warm grey-tinted step above
+	// Bg rather than a second Accent wash: at 18% Accent it would compete with
+	// the selected row's own selection tint where the two overlap, and the row
+	// must stay the stronger signal.
+	columnTint = color.NRGBA{R: 0x26, G: 0x22, B: 0x1C, A: 0xFF}
 )
 
 func init() {

@@ -57,16 +57,19 @@ func (a *App) editableCell(snap Snapshot) (db.Column, bool, string) {
 	return col, true, ""
 }
 
-// beginCellEdit opens the inline editor on the cursor cell. replace starts from
-// an empty box (type-to-replace) rather than prefilling the current value.
+// beginCellEdit focuses the editor bar on the current cell.
 func (a *App) beginCellEdit(gtx layout.Context, replace bool) {
-	a.editTarget(ui.GridTarget{Row: a.state.Snapshot().SelRow, Col: a.cellCol, Replace: replace}, a.state.Snapshot())
+	snap := a.state.Snapshot()
+	a.editTarget(ui.GridTarget{Row: snap.SelRow, Col: a.cellCol, Replace: replace}, snap, gtx)
 }
 
-// editTarget opens the editor on an explicit cell, for a double-click (P5-C3).
-// The row is the selection the click just made, so a double-click on a cell
-// that is not the selected row still edits the cell the user actually hit.
-func (a *App) editTarget(t ui.GridTarget, snap Snapshot) {
+// editTarget moves the selection to a clicked cell and loads it into the editor
+// bar (P5-C4). A double-click does this, and so does F2 or a menu item; they
+// differ only in whether the field starts empty.
+//
+// The bar is always visible and always shows the selected cell, so there is no
+// "open the editor" state to enter — the user just clicks a cell and types.
+func (a *App) editTarget(t ui.GridTarget, snap Snapshot, gtx layout.Context) {
 	if t.Row < 0 || t.Row >= len(snap.Rows) {
 		return
 	}
@@ -74,55 +77,50 @@ func (a *App) editTarget(t ui.GridTarget, snap Snapshot) {
 	if t.Col < 0 || t.Col >= len(cols) {
 		return
 	}
-	// Move the selection and cell cursor to the target, so the editor, the row
+	// Move the selection and cell cursor, so the bar, the grid highlight, the row
 	// detail pane and any later write all refer to the same cell.
 	a.state.SetSelRow(t.Row)
 	a.cellCol = t.Col
 	a.grid.EnsureRowVisible(t.Row)
 	a.grid.EnsureCellVisible(t.Col)
 
-	col := cols[t.Col]
-	if !ui.EditableCell(col) {
-		a.postMsg(col.Name+" is a binary column and cannot be edited as text", true)
-		a.win.Invalidate()
-		return
-	}
-	if _, ok := db.Editable(snap.SelNode); !ok {
-		a.postMsg(snap.SelNode.Name+" has no single-column primary key, so its rows cannot be edited", true)
-		a.win.Invalidate()
-		return
-	}
 	var value []byte
 	if t.Col < len(snap.Rows[t.Row]) {
 		value = snap.Rows[t.Row][t.Col]
 	}
-	a.grid.BeginEdit(ui.CellEdit{
-		Row:      t.Row,
-		Col:      t.Col,
-		Value:    value,
-		Nullable: col.Nullable,
-	}, !t.Replace)
+	a.editorBar.SyncError("")
+	if t.Replace {
+		a.editorBar.ClearField()
+	} else {
+		a.editorBar.SetValue(value)
+	}
+	a.editDirty = false
+	// Focus the field so the user can type straight away, which is the whole
+	// point of double-click-to-edit.
+	gtx.Execute(key.FocusCmd{Tag: a.editorBar.EditorTag()})
 	a.win.Invalidate()
 }
 
-// commitCellEdit applies the editor's contents to the database.
-func (a *App) commitCellEdit(gtx layout.Context, advance int) {
+// saveFromBar commits the editor bar's field to the database (P5-C4). advance
+// moves the row selection after the reload: 1 to step down, 0 to stay.
+func (a *App) saveFromBar(gtx layout.Context, advance int) {
 	snap := a.state.Snapshot()
-	row, col := a.grid.EditPos()
-	text, _ := a.grid.EndEdit(true)
-	gtx.Execute(key.FocusCmd{Tag: nil})
-	if row < 0 || row >= len(snap.Rows) {
-		a.win.Invalidate()
+	row, col := a.cellRowCol(snap)
+	if row < 0 {
+		a.postMsg("select a row to save", true)
 		return
 	}
 	cols := snap.SelNode.Columns
 	if col < 0 || col >= len(cols) {
-		a.win.Invalidate()
+		a.postMsg("select a column to save", true)
 		return
 	}
 	column := cols[col]
-	val, notNull := ui.ParseEditValue(text, column.Nullable)
+	text := a.editorBar.Value()
+	val, notNull := ui.ParseFieldValue(text, column.Nullable)
 	if notNull {
+		// Keep the text so the value can be corrected, and say why.
+		a.editorBar.SyncError(column.Name + " is NOT NULL")
 		a.postMsg(column.Name+" is NOT NULL; NULL is not allowed", true)
 		a.win.Invalidate()
 		return
@@ -130,33 +128,91 @@ func (a *App) commitCellEdit(gtx layout.Context, advance int) {
 	pk, ok := db.Editable(snap.SelNode)
 	if !ok {
 		a.postMsg(snap.SelNode.Name+" has no single-column primary key", true)
-		a.win.Invalidate()
 		return
 	}
 	id, ok := db.Identity(pk, cols, snap.Rows[row])
 	if !ok {
 		a.postMsg("cannot identify that row", true)
-		a.win.Invalidate()
 		return
 	}
 	w, ok := a.writer()
 	if !ok {
 		a.postMsg(errNoWriter.Error(), true)
-		a.win.Invalidate()
 		return
 	}
+	a.editorBar.SyncError("")
+	a.editDirty = false
 	node := snap.SelNode
 	connID := snap.ConnID
+	gtx.Execute(key.FocusCmd{Tag: nil})
 	a.runWrite("update", func(ctx context.Context) error {
 		return w.UpdateCell(ctx, nodeKey(node), id.Col, id.Val, column.Name, val)
 	}, connID, afterKeep, advance)
 }
 
-// cancelCellEdit discards the edit.
-func (a *App) cancelCellEdit(gtx layout.Context) {
-	a.grid.EndEdit(false)
-	gtx.Execute(key.FocusCmd{Tag: nil})
+// revertFromBar discards the unsaved edit by reloading the selected cell's
+// value into the field.
+func (a *App) revertFromBar(gtx layout.Context) {
+	snap := a.state.Snapshot()
+	row, col := a.cellRowCol(snap)
+	if row < 0 || col < 0 || col >= len(snap.Rows[row]) {
+		a.editorBar.ClearField()
+	} else {
+		a.editorBar.SetValue(snap.Rows[row][col])
+	}
+	a.editorBar.SyncError("")
+	a.editDirty = false
 	a.win.Invalidate()
+}
+
+// cellRowCol resolves the selected cell from the app's row and column cursors.
+func (a *App) cellRowCol(snap Snapshot) (row, col int) {
+	row = snap.SelRow
+	col = a.cellCol
+	if row < 0 || row >= len(snap.Rows) {
+		return -1, col
+	}
+	return row, col
+}
+
+// editorBarProps builds the footer's state for this frame. It is a pure function
+// of the selection plus the bar's own dirty state, so the bar cannot disagree
+// with the grid about which cell is selected.
+func (a *App) editorBarProps() ui.EditorBarProps {
+	snap := a.state.Snapshot()
+	cols := snap.SelNode.Columns
+	p := ui.EditorBarProps{
+		Table: snap.SelNode.Name,
+		Busy:  a.editBusy,
+	}
+	row, col := a.cellRowCol(snap)
+	if row < 0 || col < 0 || col >= len(cols) {
+		p.DisabledReason = "select a row and a column"
+		return p
+	}
+	column := cols[col]
+	p.RowLabel = "row " + humanCount(int64(row)+1)
+	p.Column = column.Name
+	p.Nullable = column.Nullable
+	if col < len(snap.Rows[row]) {
+		p.Value = snap.Rows[row][col]
+	}
+	p.Dirty = a.editDirty
+
+	if !ui.EditableCell(column) {
+		p.DisabledReason = column.Name + " is binary and cannot be edited as text"
+		return p
+	}
+	if _, ok := db.Editable(snap.SelNode); !ok {
+		p.DisabledReason = snap.SelNode.Name + " has no single-column primary key"
+		return p
+	}
+	if _, ok := a.writer(); !ok {
+		p.DisabledReason = "this connection is read-only"
+		return p
+	}
+	p.Editable = true
+	return p
 }
 
 // insertRow appends a row and leaves the cursor on it. NOT NULL columns cannot
@@ -243,10 +299,13 @@ func (a *App) runWrite(kind string, do func(context.Context) error, connID strin
 	go func() {
 		err := do(ctx)
 		if ctx.Err() != nil {
-			return // cancelled: table switch or connection close
+			// Cancelled, so nothing was applied and there is nothing to report.
+			a.post(func() { a.editBusy = false; a.win.Invalidate() })
+			return
 		}
 		a.post(func() {
 			a.busyDone()
+			a.editBusy = false
 			if err != nil {
 				a.postMsg(kind+" failed: "+err.Error(), true)
 				a.win.Invalidate()
@@ -274,7 +333,12 @@ func (a *App) runWrite(kind string, do func(context.Context) error, connID strin
 
 // busyWrite / busyDone set the statusbar "saving" affordance so a slow write is
 // not mistaken for a dropped keystroke.
-func (a *App) busyWrite(kind string) { a.statusbar.ShowMessage(kind+"…", false) }
+// busyWrite marks the write in flight. editBusy also greys the editor bar's Save
+// and Delete, so a second submit cannot be queued while the first is running.
+func (a *App) busyWrite(kind string) {
+	a.editBusy = true
+	a.statusbar.ShowMessage(kind+"…", false)
+}
 
 func (a *App) busyDone() { a.statusbar.ClearMessage() }
 
@@ -314,7 +378,7 @@ func (a *App) openRowMenu(t ui.GridTarget) {
 		{Label: "Copy cell", Shortcut: "Ctrl+C", Disabled: !hasCell},
 		{Label: "Copy row", Shortcut: "Shift+Ctrl+C"},
 		{Label: "Row info"},
-		{Label: "Insert row below", Shortcut: "Ctrl+I", Disabled: !writable},
+		{Label: "Insert row", Shortcut: "Ctrl+I", Disabled: !writable},
 		{Label: "Delete row", Shortcut: "Del", Disabled: !writable, Danger: true},
 	}
 	a.menuItems = items
@@ -328,7 +392,7 @@ func (a *App) dispatchMenu(gtx layout.Context, i int) {
 	snap := a.state.Snapshot()
 	switch i {
 	case 0: // Edit cell — prefill, so an existing value can be tweaked
-		a.editTarget(ui.GridTarget{Row: snap.SelRow, Col: a.cellCol}, snap)
+		a.editTarget(ui.GridTarget{Row: snap.SelRow, Col: a.cellCol}, snap, gtx)
 	case 1:
 		a.copySelectedCell(gtx)
 	case 2:

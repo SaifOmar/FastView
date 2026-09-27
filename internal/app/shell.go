@@ -52,7 +52,14 @@ func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
 	)
 	// The context menu paints over the whole shell (P5-C3), and the confirm
 	// dialog over that, so the two never stack.
+	menuWasOpen := a.menu.IsOpen()
 	a.menu.Layout(gtx, a.th)
+	// A click on the scrim closes the menu. Read after Layout because the scrim's
+	// area is only registered by it; the menu stays open when the press landed on
+	// one of its own rows, which claim the event first.
+	if menuWasOpen && a.menu.HandleDismiss(gtx, a.menu.ScrimTag()) {
+		a.win.Invalidate()
+	}
 	a.confirm.Layout(gtx, a.th)
 	// Menu clicks are dispatched here, after layout, where the clipboard and
 	// editor calls have a layout.Context to work with.
@@ -83,10 +90,10 @@ func (a *App) handleKeys(gtx layout.Context) {
 		}
 		return
 	}
-	// A cell edit captures Enter, Tab and the arrow keys, so they move the
-	// editor's caret rather than the grid's selection.
-	if a.grid.Editing() {
-		a.handleCellEditKeys(gtx)
+	// The editor bar's field captures Enter and Escape, and the arrow keys, so
+	// they act on the caret rather than moving the grid's selection.
+	if gtx.Focused(a.editorBar.EditorTag()) {
+		a.handleEditorKeys(gtx)
 		return
 	}
 	// Clicking the filter editor gives it Gio focus directly, bypassing the Tab
@@ -312,38 +319,19 @@ func (a *App) stepSidebar(delta int, props ui.SidebarProps) {
 	a.setSidebarKey(a.sidebar.CursorStep(props, a.sidebarKey, delta))
 }
 
-// handleCellEditKeys routes keys while an inline cell edit is open (P5-C1).
-// Enter commits, Escape cancels, Tab commits and moves sideways. The editor
-// itself owns the caret keys, so this only handles the commit triggers.
-func (a *App) handleCellEditKeys(gtx layout.Context) {
-	// The editor's own Submit event fires on Enter; reading it is the only way
-	// to tell a commit from a keystroke the editor swallowed.
-	if text, submitted := a.grid.DrainEditor(gtx); submitted {
-		a.applyEditText(gtx, text, 1)
+// handleEditorKeys routes keys while the editor bar's field holds focus
+// (P5-C4). The field itself owns the caret keys, so this only adds the two
+// form-style shortcuts: Enter saves, Escape reverts.
+func (a *App) handleEditorKeys(gtx layout.Context) {
+	if a.pressed(gtx, key.Filter{Name: key.NameReturn}) ||
+		a.pressed(gtx, key.Filter{Name: key.NameEnter}) {
+		a.saveFromBar(gtx, 0)
 		return
 	}
-	switch {
-	case a.pressed(gtx, key.Filter{Name: key.NameEscape}):
-		a.cancelCellEdit(gtx)
-	case a.pressed(gtx, key.Filter{Name: key.NameTab, Optional: key.ModShift}):
-		a.commitEditorText(gtx, -1)
-	case a.pressed(gtx, key.Filter{Name: key.NameTab}):
-		a.commitEditorText(gtx, 1)
+	if a.pressed(gtx, key.Filter{Name: key.NameEscape}) {
+		a.revertFromBar(gtx)
+		gtx.Execute(key.FocusCmd{Tag: nil})
 	}
-}
-
-// commitEditorText commits the open editor and nudges the row selection.
-func (a *App) commitEditorText(gtx layout.Context, advance int) {
-	text, _ := a.grid.EndEdit(true)
-	gtx.Execute(key.FocusCmd{Tag: nil})
-	a.applyEditText(gtx, text, advance)
-}
-
-// applyEditText runs the write for a committed editor value and records how far
-// to move the row selection once the reload lands.
-func (a *App) applyEditText(gtx layout.Context, text string, advance int) {
-	a.pendingAdvance = advance
-	a.commitCellEdit(gtx, advance)
 }
 
 // handleGridKeys drives row and cell cursors plus the grid-scoped copy
@@ -696,6 +684,10 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 					return a.layoutGrid(gtx, snap)
 				}
 			}),
+			// The editor bar is a fixed strip at the foot of the grid panel
+			// (P5-C4), always in the same place, so editing does not depend on
+			// entering a mode.
+			layout.Rigid(a.layoutEditorBar),
 		)
 	}
 	if snap.Loading && len(snap.Rows) > 0 {
@@ -704,6 +696,41 @@ func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
 		})
 	}
 	return main(gtx)
+}
+
+// layoutEditorBar draws the footer editor and acts on whichever button was
+// layoutEditorBar draws the footer editor and acts on whichever button was
+// pressed (P5-C4).
+func (a *App) layoutEditorBar(gtx layout.Context) layout.Dimensions {
+	snap := a.state.Snapshot()
+
+	// Dirty is the field's own state: it differs from the value it was last
+	// synced to. When clean, re-sync from the selection so the bar always shows
+	// the selected cell — including after the reload a save triggers. When dirty,
+	// the sync is skipped so an unsaved edit is never overwritten by a repaint.
+	dirty := a.editorBar.Dirty()
+	if !dirty {
+		if row, col := a.cellRowCol(snap); row >= 0 && col >= 0 && col < len(snap.Rows[row]) {
+			a.editorBar.SetValue(snap.Rows[row][col])
+		} else {
+			a.editorBar.ClearField()
+		}
+		dirty = a.editorBar.Dirty()
+	}
+	a.editDirty = dirty
+
+	props := a.editorBarProps()
+	props.Dirty = dirty
+	action, dims := a.editorBar.Layout(gtx, a.th, props)
+	switch action {
+	case "save":
+		a.saveFromBar(gtx, 0)
+	case "revert":
+		a.revertFromBar(gtx)
+	case "delete":
+		a.deleteSelectedRow(gtx)
+	}
+	return dims
 }
 
 func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
@@ -735,14 +762,16 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 	// Mouse gestures are applied after layout, because starting an edit needs a
 	// layout.Context to hand Gio the focus command, and the layout is the only
 	// place one exists (P5-C3).
-	if a.grid.PendingEdit.Row >= 0 {
-		t := a.grid.PendingEdit
-		a.grid.PendingEdit.Col = -1
-		a.editTarget(t, snap)
+	// A single click moves the cell cursor and loads that cell into the bar,
+	// unless the user has unsaved changes — re-pointing the field mid-edit
+	// would silently throw the edit away.
+	if t, ok := a.grid.TakePendingCursor(); ok && !a.editorBar.Dirty() {
+		a.editTarget(t, snap, gtx)
 	}
-	if a.grid.PendingMenu.Row >= 0 {
-		t := a.grid.PendingMenu
-		a.grid.PendingMenu.Col = -1
+	if t, ok := a.grid.TakePendingEdit(); ok {
+		a.editTarget(t, snap, gtx)
+	}
+	if t, ok := a.grid.TakePendingMenu(); ok {
 		a.openRowMenu(t)
 	}
 	return dims
