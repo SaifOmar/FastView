@@ -66,3 +66,79 @@ type Conn interface {
 	Page(ctx context.Context, q PageQuery) (*Page, error)
 	Close() error
 }
+
+// Writer is the optional write side of a connection, added by the 2026-09-27
+// changelog row. It is deliberately a separate interface rather than extra
+// Conn methods: read-only adapters, the UI's dev fake, and the exporter's test
+// double all satisfy Conn, and none of them should have to implement writes to
+// compile. Callers assert for it and degrade to read-only when it is absent:
+//
+//	if w, ok := conn.(db.Writer); ok { ... }
+//
+// A row is addressed by its single-column primary key because Offset is a
+// paging position, not a row identity — two pages can hold the same offset
+// across a filter change, and a delete shifts every later row. Adapters must
+// reject a table whose pkCol is not a catalog column of table, must quote
+// identifiers per-dialect, and must parameterize every value. A nil val means
+// SQL NULL; a non-nil zero-length val is the empty string.
+type Writer interface {
+	// UpdateCell sets col of the row identified by pkCol = pkVal. col and
+	// pkCol are both catalog column names of table.
+	UpdateCell(ctx context.Context, table, pkCol string, pkVal []byte, col string, val []byte) error
+	// InsertRow appends one row. cols and vals are parallel; a nil entry in
+	// vals is SQL NULL. Columns not supplied are left to the server so table
+	// defaults still apply.
+	InsertRow(ctx context.Context, table string, cols []string, vals [][]byte) error
+	// DeleteRow removes the row identified by pkCol = pkVal.
+	DeleteRow(ctx context.Context, table, pkCol string, pkVal []byte) error
+}
+
+// RowIdentity is a row's primary key: which column, and its value in that row.
+// It is the only stable handle on a row — a page offset is a position, not an
+// identity — so it is what every write is addressed by.
+type RowIdentity struct {
+	Col string
+	Val []byte
+}
+
+// Identity reads the primary key out of a materialised row, given the columns
+// and the single-column PK that Editable returned. ok is false when the row is
+// too short to hold the key.
+func Identity(pk Column, cols []Column, row [][]byte) (RowIdentity, bool) {
+	for i, c := range cols {
+		if c.Name != pk.Name {
+			continue
+		}
+		if i >= len(row) {
+			return RowIdentity{}, false
+		}
+		return RowIdentity{Col: c.Name, Val: row[i]}, true
+	}
+	return RowIdentity{}, false
+}
+
+// Editable reports the single-column primary key of a table node, and whether
+// writes can be addressed through it.
+//
+// A node is not editable when it has no PK (views and indexes never do) or more
+// than one: a composite key cannot be handled here, because the Postgres
+// adapter drops multi-column PKs entirely (D7 is single-column) and SQLite's
+// PRAGMA discards key order, so two IsPK columns are indistinguishable from a
+// real composite key. Refusing is the honest answer; guessing would address the
+// wrong row.
+func Editable(n Node) (pk Column, ok bool) {
+	if n.Kind != KindTable {
+		return Column{}, false
+	}
+	var found Column
+	count := 0
+	for _, c := range n.Columns {
+		if c.IsPK {
+			found, count = c, count+1
+		}
+	}
+	if count != 1 {
+		return Column{}, false
+	}
+	return found, true
+}

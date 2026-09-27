@@ -18,19 +18,25 @@ import (
 // pingTimeout bounds how long Open waits for the database to respond.
 const pingTimeout = 3 * time.Second
 
-// Conn is a read-only SQLite connection. It is safe for one logical
-// reader; access is serialized internally because modernc.org/sqlite
-// is happiest with a single connection per read-only handle (plans §3.4).
+// Conn is a SQLite connection, writable as of 2026-09-28 (plans.md D5 was
+// amended; see the changelog). It is safe for one logical reader; access is
+// serialized internally because modernc.org/sqlite is happiest with a single
+// connection per handle (plans §3.4).
 type Conn struct {
 	sq *sql.DB
+	// wmu serializes writes against page reads on this handle. The pool is
+	// capped at one connection (see Open), so this cannot prevent a
+	// driver-level collision; what it fixes is ordering, keeping a write from
+	// landing between a page read's BEGIN and its COMMIT.
+	wmu sync.Mutex
 
 	colsMu    sync.Mutex
 	colsCache map[string][]db.Column // per-table column cache for page validation
 }
 
-// Open opens path strictly read-only (DSN per D5:
-// mode=ro plus query_only(1)) and pings it under a timeout derived
-// from ctx. The file must already exist; mode=ro refuses to create.
+// Open opens path read-write and pings it under a timeout derived from ctx.
+// The file must already exist: the DSN pins mode=rw, which unlike the driver's
+// default refuses to create a database for a mistyped path.
 func Open(ctx context.Context, path string) (*Conn, error) {
 	if path == "" {
 		return nil, fmt.Errorf("sqlite open: empty path")
@@ -39,7 +45,8 @@ func Open(ctx context.Context, path string) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite open %s: %w", path, err)
 	}
-	// One underlying connection keeps all reads serialized on one handle.
+	// One underlying connection keeps all reads serialized on one handle, and
+	// gives writes the same serialization for free at the driver level.
 	sq.SetMaxOpenConns(1)
 	sq.SetMaxIdleConns(1)
 
@@ -64,13 +71,29 @@ func (c *Conn) Close() error {
 	return err
 }
 
-// BuildDSN renders the read-only DSN with a URL-escaped path (D5).
-// Exported so tests and tooling can assert exact DSN shape.
+// BusyTimeout is how long a write waits for a lock held by another process
+// before failing. A read-write handle can now collide with any other process on
+// the file, and SQLITE_BUSY is immediate by default — without this, saving a
+// cell while a backup tool held the database would fail on the keystroke.
+const BusyTimeout = 5 * time.Second
+
+// BuildDSN renders the read-write DSN with a URL-escaped path.
+//
+// Three deliberate parameters:
+//   - mode=rw, not the driver default. The driver opens READWRITE|CREATE
+//     (conn.go), so a bare path would silently create an empty database when the
+//     user mistypes one. mode=rw keeps the file-must-exist behaviour that
+//     mode=ro gave us for free.
+//   - No _pragma=query_only(1). Both read-only layers are gone as of
+//     2026-09-28; that pragma is honoured by the driver and would have
+//     rejected every write.
+//   - _busy_timeout, for the lock contention above. The driver reads
+//     _busy_timeout (or _timeout).
 func BuildDSN(path string) string {
 	u := url.URL{Scheme: "file", Path: path}
 	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Set("_pragma", "query_only(1)")
+	q.Set("mode", "rw")
+	q.Set("_busy_timeout", "5000")
 	u.RawQuery = q.Encode()
 	return u.String()
 }
