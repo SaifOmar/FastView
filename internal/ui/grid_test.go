@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"slices"
 	"testing"
+
+	"gioui.org/unit"
+	"gioui.org/widget"
 
 	"fastview/internal/db"
 )
@@ -104,5 +108,189 @@ func TestSortAsc(t *testing.T) {
 	}
 	if sortAsc(db.SortNone) {
 		t.Error("sortAsc(SortNone) = true, want false")
+	}
+}
+
+// px is a 1:1 metric so expected pixel values in these tests stay readable.
+var px = unit.Metric{PxPerDp: 1, PxPerSp: 1}
+
+func TestCellBounds(t *testing.T) {
+	widths := []unit.Dp{220, 120, 80}
+	tests := []struct {
+		name string
+		col  int
+		x, w int
+	}{
+		{"first column starts at the origin", 0, 0, 220},
+		{"second column follows the first", 1, 220, 120},
+		{"third column accumulates both", 2, 340, 80},
+		{"past the last column has no width", 3, 420, 0},
+		{"a negative index is empty", -1, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, w := cellBounds(widths, tt.col, px)
+			if x != tt.x || w != tt.w {
+				t.Errorf("cellBounds(%d) = (%d, %d), want (%d, %d)", tt.col, x, w, tt.x, tt.w)
+			}
+		})
+	}
+}
+
+func TestCellBoundsEmptyWidths(t *testing.T) {
+	if x, w := cellBounds(nil, 0, px); x != 0 || w != 0 {
+		t.Errorf("cellBounds(nil, 0) = (%d, %d), want (0, 0)", x, w)
+	}
+}
+
+func TestTotalWidth(t *testing.T) {
+	if got := totalWidth([]unit.Dp{220, 120, 80}, px); got != 420 {
+		t.Errorf("totalWidth = %d, want 420", got)
+	}
+	if got := totalWidth(nil, px); got != 0 {
+		t.Errorf("totalWidth(nil) = %d, want 0", got)
+	}
+}
+
+func TestClampColW(t *testing.T) {
+	tests := []struct {
+		name     string
+		in, want unit.Dp
+	}{
+		{"a normal width is untouched", 220, 220},
+		{"below the minimum clamps up", 10, MinColW},
+		{"exactly the minimum is kept", MinColW, MinColW},
+		{"zero clamps to the minimum", 0, MinColW},
+		{"negative clamps to the minimum", -500, MinColW},
+		{"above the maximum clamps down", 99999, MaxColW},
+		{"exactly the maximum is kept", MaxColW, MaxColW},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := clampColW(tt.in); got != tt.want {
+				t.Errorf("clampColW(%v) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWidthsFor(t *testing.T) {
+	cols := []db.Column{{Name: "a", DBType: "TEXT"}, {Name: "b", DBType: "INTEGER"}}
+	g := NewGrid()
+
+	// No stored widths yet: spec defaults.
+	if got := g.widthsFor(GridProps{Columns: cols, TableKey: "users"}); !slices.Equal(got, []unit.Dp{220, 120}) {
+		t.Errorf("unstored table widths = %v, want the spec defaults [220 120]", got)
+	}
+
+	// A stored set for another table must not leak in.
+	g.widths["other"] = []unit.Dp{999, 999}
+	if got := g.widthsFor(GridProps{Columns: cols, TableKey: "users"}); !slices.Equal(got, []unit.Dp{220, 120}) {
+		t.Errorf("another table's widths leaked: %v", got)
+	}
+
+	// Resized widths come back for their own table.
+	g.widths["users"] = []unit.Dp{300, 150}
+	if got := g.widthsFor(GridProps{Columns: cols, TableKey: "users"}); !slices.Equal(got, []unit.Dp{300, 150}) {
+		t.Errorf("stored widths = %v, want [300 150]", got)
+	}
+
+	// A schema change under the same key drops the stale set.
+	g.widths["users"] = []unit.Dp{300}
+	got := g.widthsFor(GridProps{Columns: cols, TableKey: "users"})
+	if !slices.Equal(got, []unit.Dp{220, 120}) {
+		t.Errorf("widths after a column-count change = %v, want the spec defaults", got)
+	}
+}
+
+func TestSetColWidthStoresAndClamps(t *testing.T) {
+	g := NewGrid()
+	g.curKey = "users"
+	g.widthsD = []unit.Dp{220, 120, 80}
+
+	g.setColWidth(1, 400)
+	if g.widthsD[1] != 400 {
+		t.Errorf("widthsD[1] = %v, want 400", g.widthsD[1])
+	}
+	if got := g.widths["users"]; !slices.Equal(got, []unit.Dp{220, 400, 80}) {
+		t.Errorf("stored widths = %v, want [220 400 80]", got)
+	}
+
+	// Out-of-range indices are ignored rather than panicking.
+	g.setColWidth(-1, 100)
+	g.setColWidth(99, 100)
+	if !slices.Equal(g.widths["users"], []unit.Dp{220, 400, 80}) {
+		t.Errorf("an out-of-range index corrupted the store: %v", g.widths["users"])
+	}
+
+	// A drag below the minimum is clamped before it is stored.
+	g.setColWidth(1, 1)
+	if g.widths["users"][1] != MinColW {
+		t.Errorf("a too-small drag stored %v, want the %v minimum", g.widths["users"][1], MinColW)
+	}
+}
+
+// The stored slice must be a copy: handing back the live slice would let a
+// later frame mutate the "stored" widths in place, which is exactly the aliasing
+// that makes per-table state leak across tables.
+func TestSetColWidthStoresACopy(t *testing.T) {
+	g := NewGrid()
+	g.curKey = "users"
+	g.widthsD = []unit.Dp{220, 120}
+	g.setColWidth(0, 300)
+
+	g.widthsD[0] = 111
+	if got := g.widths["users"]; !slices.Equal(got, []unit.Dp{300, 120}) {
+		t.Errorf("the store aliased the live slice: %v", got)
+	}
+}
+
+// EnsureCellVisible must never scroll past the content, and must be inert
+// before the first Layout when there is no geometry yet.
+func TestEnsureCellVisible(t *testing.T) {
+	g := NewGrid()
+	g.widthsD = []unit.Dp{100, 100, 100, 100, 100} // 500px of columns
+	g.viewportW = 200
+	g.metric = px
+	g.hList.Position = widget.List{}.Position
+	g.hList.Position.Length = 500
+
+	// No geometry yet (Length 0) must be a no-op, not a divide by zero.
+	g.EnsureCellVisible(0)
+
+	// A column already fully inside the viewport does not move the offset.
+	g.hList.Position.Offset = 0
+	g.EnsureCellVisible(1) // x=100, w=100, ends at 200 = the right edge
+	if g.hList.Position.Offset != 0 {
+		t.Errorf("a visible column scrolled the viewport to %d, want 0", g.hList.Position.Offset)
+	}
+
+	// Moving right past the edge scrolls by the minimum that brings the cell
+	// fully into view, plus 8px of breathing room.
+	g.hList.Position.Offset = 0
+	g.EnsureCellVisible(3) // x=300, w=100 → 300+100+8-200
+	if g.hList.Position.Offset != 208 {
+		t.Errorf("scrolling to column 3 gave offset %d, want 208", g.hList.Position.Offset)
+	}
+
+	// Moving back left past the leading edge parks the cell 8px from the left.
+	g.EnsureCellVisible(0)
+	if g.hList.Position.Offset != 0 {
+		t.Errorf("scrolling back to column 0 gave offset %d, want 0", g.hList.Position.Offset)
+	}
+
+	// An out-of-range column must not corrupt the offset.
+	g.hList.Position.Offset = 100
+	g.EnsureCellVisible(99)
+	g.EnsureCellVisible(-1)
+	if g.hList.Position.Offset != 100 {
+		t.Errorf("an out-of-range column moved the offset to %d, want it unchanged at 100", g.hList.Position.Offset)
+	}
+
+	// The offset can never exceed the scrollable range.
+	g.hList.Position.Offset = 9999
+	g.EnsureCellVisible(0)
+	if got := g.hList.Position.Offset; got != 0 || g.hList.Position.Offset > 300 {
+		t.Errorf("offset %d escaped the clamp", got)
 	}
 }

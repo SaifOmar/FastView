@@ -18,6 +18,7 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
+	"gioui.org/widget"
 	"gioui.org/widget/material"
 
 	"fastview/internal/db"
@@ -38,28 +39,90 @@ type GridProps struct {
 	Col      int  // cell cursor column, -1 = none
 	Focused  bool // grid holds focus → paint the cell cursor ring
 	TableKey string
-	OnSort   func(col string, dir db.SortDir)
-	OnSelect func(rowIdx int)
-	OnFilter func(fragment string)
-	OnExport func()
+	// OnInvalidate asks the shell for a repaint. The grid uses it while a
+	// column-resize drag is live, because a bare pointer drag does not schedule
+	// a frame on its own.
+	OnInvalidate func()
+	OnSort       func(col string, dir db.SortDir)
+	OnSelect     func(rowIdx int)
+	OnFilter     func(fragment string)
+	OnExport     func()
 }
 
 // rowTag is a per-row input tag; value identity makes event lookup stable.
 type rowTag int
 
+// colTag identifies a column edge for resize and sort input.
+type colTag int
+
 // Grid is the grid's persistent widget state; one instance per mounted grid.
 type Grid struct {
-	list layout.List
+	list  layout.List
+	hList widget.List // horizontal scroller wrapping header + rows (P4-C2)
 
 	lastPress       time.Time
 	lastPressRow    int
 	hoverCol        int // header column under the pointer, -1 = none
 	PendingActivate int // row index of last double-click; consumer reads and resets to -1
+
+	// Column widths, per table, for the session (ui.md §4.1: in memory, never
+	// on disk). Keyed by GridProps.TableKey so switching tables restores what
+	// the user set up last time.
+	widths  map[string][]unit.Dp
+	curKey  string
+	widthsD []unit.Dp // widths in effect this frame, for the resize handlers
+
+	drag      resizeDrag
+	hoverGrip int // column edge under the pointer, -1 = none
+
+	// Last frame's geometry, kept so EnsureCellVisible can be called outside
+	// Layout (before it, since the scroller reads Position during layout).
+	metric    unit.Metric
+	viewportW int
+
+	onInvalidate func() // repaint hook, set per-frame from GridProps
+}
+
+// resizeDrag is the in-flight state of a column-edge drag.
+type resizeDrag struct {
+	active  bool
+	col     int
+	grabOff int // pointer offset inside the grip, px
+	startW  unit.Dp
 }
 
 // NewGrid returns grid state ready for Layout.
 func NewGrid() *Grid {
-	return &Grid{list: layout.List{Axis: layout.Vertical}, hoverCol: -1, PendingActivate: -1}
+	g := &Grid{
+		list:      layout.List{Axis: layout.Vertical},
+		hList:     widget.List{Axis: layout.Horizontal},
+		widths:    map[string][]unit.Dp{},
+		hoverCol:  -1,
+		hoverGrip: -1,
+		drag:      resizeDrag{col: -1},
+	}
+	return g
+}
+
+// widthsFor returns the widths in effect for this frame: the user's stored
+// widths for p.TableKey when they still match the column count, otherwise the
+// spec defaults. A column-count mismatch means the schema changed under us
+// (F5 after an ALTER), so the stale store is dropped rather than misaligned.
+func (g *Grid) widthsFor(p GridProps) []unit.Dp {
+	if stored, ok := g.widths[p.TableKey]; ok && len(stored) == len(p.Columns) {
+		return stored
+	}
+	return DefaultWidths(p.Columns)
+}
+
+// setColWidth records a resized column for the active table. The whole slice
+// is re-stored because a resize invalidates the previous snapshot.
+func (g *Grid) setColWidth(i int, w unit.Dp) {
+	if i < 0 || i >= len(g.widthsD) {
+		return
+	}
+	g.widthsD[i] = clampColW(w)
+	g.widths[g.curKey] = append([]unit.Dp(nil), g.widthsD...)
 }
 
 // VisibleRows reports how many rows fit the viewport, used by the shell to
@@ -91,7 +154,8 @@ func (g *Grid) ScrollRows(n int) { g.list.ScrollBy(float32(n)) }
 const doubleClickWindow = 300 * time.Millisecond
 
 // DefaultWidths returns spec'd column widths (ui.md §4.1): first text-ish
-// column gets 220dp, everything else 120dp. Resize is P4-C2.
+// column gets 220dp, everything else 120dp. These are the seed values; user
+// resizes live in the Grid's per-table store.
 func DefaultWidths(cols []db.Column) []unit.Dp {
 	w := make([]unit.Dp, len(cols))
 	for i := range cols {
@@ -102,6 +166,47 @@ func DefaultWidths(cols []db.Column) []unit.Dp {
 		w[i] = unit.Dp(120)
 	}
 	return w
+}
+
+// Column resize bounds per ui.md §4.1 (6px hit area, min 48px). The maximum
+// is not spec'd; it exists only so a drag cannot produce an absurd width that
+// makes the grid unusable.
+const (
+	MinColW     = unit.Dp(48)
+	MaxColW     = unit.Dp(2000)
+	ResizeHitW  = 6
+	ResizeGripW = 1
+)
+
+// cellBounds returns the pixel x offset and width of column i given the
+// column widths in dp. Pure, so the geometry is testable without a layout
+// context. The width is not clamped against a viewport here: callers clip,
+// and the full width is what the scroller needs to size its content.
+func cellBounds(widths []unit.Dp, i int, metric unit.Metric) (x, w int) {
+	if i < 0 {
+		return 0, 0
+	}
+	for _, d := range widths[:min(i, len(widths))] {
+		x += metric.Dp(d)
+	}
+	if i >= len(widths) {
+		return x, 0
+	}
+	return x, metric.Dp(widths[i])
+}
+
+// totalWidth is the content width of all columns in pixels.
+func totalWidth(widths []unit.Dp, metric unit.Metric) int {
+	w := 0
+	for _, d := range widths {
+		w += metric.Dp(d)
+	}
+	return w
+}
+
+// clampColW holds a dragged width inside [MinColW, MaxColW].
+func clampColW(w unit.Dp) unit.Dp {
+	return min(max(w, MinColW), MaxColW)
 }
 
 func textish(dbType string) bool {
@@ -129,33 +234,63 @@ func FormatCell(col db.Column, raw []byte) (txt string, isNull bool) {
 
 // Layout draws the grid for this frame and routes clicks to p.OnSelect /
 // PendingActivate. It never blocks and lays out only visible rows.
+//
+// Header and rows live inside a single horizontally-scrolled element, so they
+// stay in lockstep without offset bookkeeping — the outer list owns the x
+// scroll, the inner layout.List owns the y scroll, and each declares interest
+// in only its own axis (layout/list.go:265), so the wheel splits cleanly
+// between them.
 func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layout.Dimensions {
-	widths := DefaultWidths(p.Columns)
+	g.curKey = p.TableKey
+	g.onInvalidate = p.OnInvalidate
+	g.metric = gtx.Metric
+	g.widthsD = g.widthsFor(p)
+	widths := g.widthsD
+	contentW := totalWidth(widths, gtx.Metric)
 
-	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return g.header(gtx, mt, p, widths)
-		}),
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			var seen []rowTag
-			dims := g.list.Layout(gtx, len(p.Rows), func(gtx layout.Context, i int) layout.Dimensions {
-				tag := rowTag(i)
-				seen = append(seen, tag)
-				return g.row(gtx, mt, p, widths, i, tag)
-			})
-			g.handleRowEvents(gtx, p, seen)
-			return dims
-		}),
-	)
-
-	// Horizontal scroll fade: when columns extend past the viewport, draw a
-	// subtle gradient fade at the right edge so users know there's more data.
-	totalW := 0
-	for _, w := range widths {
-		totalW += gtx.Dp(w)
+	body := func(gtx layout.Context) layout.Dimensions {
+		// Min.X pins the element to the full content width; without it the
+		// list would squeeze the columns to the viewport and never scroll.
+		gtx.Constraints.Min.X = contentW
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return g.header(gtx, mt, p, widths)
+			}),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				var seen []rowTag
+				dims := g.list.Layout(gtx, len(p.Rows), func(gtx layout.Context, i int) layout.Dimensions {
+					tag := rowTag(i)
+					seen = append(seen, tag)
+					return g.row(gtx, mt, p, widths, i, tag)
+				})
+				g.handleRowEvents(gtx, p, seen)
+				return dims
+			}),
+		)
 	}
-	if totalW > dims.Size.X && dims.Size.X > 0 {
-		fadeW := gtx.Dp(unit.Dp(24))
+
+	// Restyled to the ui.md palette: material's default indicator is blue,
+	// which §2 forbids. The bar occupies a reserved strip at the bottom so it
+	// never covers the last row, matching the §1 wireframe.
+	lst := material.List(mt, &g.hList)
+	lst.Indicator.Color = theme.Border
+	lst.Indicator.HoverColor = theme.TextDim
+	lst.Indicator.MinorWidth = unit.Dp(4)
+	lst.Track.Color = colorTransparent
+	lst.AnchorStrategy = material.Occupy
+	viewportW := gtx.Constraints.Max.X
+	dims := lst.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+		return body(gtx)
+	})
+	// Occupy reserves the bar's thickness inside the content, so the scrollable
+	// width is what the caller offered minus the indicator.
+	g.viewportW = max(viewportW-gtx.Dp(lst.Width()), 0)
+
+	// Right-edge fade, drawn in viewport space (outside the scroller) so it
+	// stays pinned while the content scrolls under it. It is the cue for
+	// "columns continue to the right" now that a real scrollbar exists.
+	if contentW > dims.Size.X && dims.Size.X > 0 {
+		fadeW := min(gtx.Dp(unit.Dp(24)), dims.Size.X)
 		fadeLeft := dims.Size.X - fadeW
 		stack := clip.Rect{
 			Min: image.Pt(fadeLeft, 0),
@@ -185,6 +320,7 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.Surface)
 
 	var seen []colTag
+	var grips []gripTag
 	x := 0
 	for i, col := range p.Columns {
 		if i >= len(widths) || x >= gtx.Constraints.Max.X {
@@ -218,9 +354,36 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 		event.Op(gtx.Ops, tag)
 		pointer.CursorPointer.Add(gtx.Ops)
 		seen = append(seen, tag)
+
+		// Resize grip on the column's right edge. Registered after the sort
+		// target so it sits on top: Gio hands a pointer event to the topmost
+		// interested area, and the 6px grip wins over the rest of the column.
+		// Positions arrive in the grip's local space, which is what the drag
+		// handler needs.
+		gripHot := g.hoverGrip == i || (g.drag.active && g.drag.col == i)
+		gripX := x + wpx - ResizeHitW/2
+		grip := op.Offset(image.Pt(gripX, 0)).Push(gtx.Ops)
+		gt := gripTag(i)
+		event.Op(gtx.Ops, gt)
+		if gripHot {
+			pointer.CursorColResize.Add(gtx.Ops)
+			gripCol := theme.TextDim
+			if g.drag.active && g.drag.col == i {
+				gripCol = theme.Accent
+			}
+			// The 1px line sits at the edge itself; the hit area stays the
+			// full 6px.
+			line := op.Offset(image.Pt(ResizeHitW/2, 0)).Push(gtx.Ops)
+			paintRect(gtx, image.Pt(ResizeGripW, h), gripCol)
+			line.Pop()
+		}
+		grip.Pop()
+		grips = append(grips, gt)
+
 		x += wpx
 	}
 	g.handleHeaderEvents(gtx, p, seen)
+	g.handleGripEvents(gtx, grips)
 	stack.Pop()
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
@@ -248,7 +411,108 @@ func hasSortGlyph(activeCol string, dir db.SortDir, col string) bool {
 // sortAsc reports whether the active sort direction is ascending.
 func sortAsc(dir db.SortDir) bool { return dir == db.SortAsc }
 
-type colTag int
+// gripTag identifies a column edge's resize hit area.
+type gripTag int
+
+// handleGripEvents drives hover feedback and the resize drag (ui.md §4.1:
+// 6px hit area, min 48px). On drag the pointer's grip-local x becomes the new
+// column width: the grab offset is subtracted so the edge does not jump to the
+// cursor on press, and the result is clamped by setColWidth.
+func (g *Grid) handleGripEvents(gtx layout.Context, seen []gripTag) {
+	// While a drag is live the grip also listens for Drag/Release, so the drag
+	// survives the pointer leaving the 6px hit area.
+	kinds := pointer.Enter | pointer.Leave
+	if g.drag.active {
+		kinds |= pointer.Drag | pointer.Release
+	}
+	for _, tag := range seen {
+		i := int(tag)
+		for {
+			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: kinds})
+			if !ok {
+				break
+			}
+			e, isPointer := ev.(pointer.Event)
+			if !isPointer {
+				continue
+			}
+			switch e.Kind {
+			case pointer.Enter:
+				g.hoverGrip = i
+			case pointer.Leave:
+				if g.hoverGrip == i {
+					g.hoverGrip = -1
+				}
+			case pointer.Drag:
+				if !g.drag.active || g.drag.col != i {
+					continue
+				}
+				newPx := float32(gtx.Dp(g.drag.startW)) - float32(g.drag.grabOff) + e.Position.X
+				g.setColWidth(i, gtx.Metric.PxToDp(int(newPx)))
+				if p := g.onInvalidate; p != nil {
+					p() // a bare pointer drag does not schedule a frame on its own
+				}
+			case pointer.Release:
+				g.drag = resizeDrag{col: -1}
+			}
+		}
+	}
+	// Press is only listened for outside an active drag, so a second grip
+	// cannot hijack a drag in progress.
+	if g.drag.active {
+		return
+	}
+	for _, tag := range seen {
+		for {
+			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+			if !ok {
+				break
+			}
+			e, isPointer := ev.(pointer.Event)
+			if !isPointer || e.Kind != pointer.Press {
+				continue
+			}
+			i := int(tag)
+			if i < 0 || i >= len(g.widthsD) {
+				continue
+			}
+			g.drag = resizeDrag{
+				active:  true,
+				col:     i,
+				grabOff: int(e.Position.X),
+				startW:  g.widthsD[i],
+			}
+		}
+	}
+}
+
+// EnsureCellVisible scrolls horizontally so column i is inside the viewport,
+// by the minimum amount. P4-C2: the P4-C1 cell cursor needs this now that
+// columns can sit off-screen. Called before Layout — layout.List reads its
+// Position during layout, so a later mutation would be clobbered.
+func (g *Grid) EnsureCellVisible(i int) {
+	viewport := g.viewportW
+	if g.hList.Position.Length <= 0 || viewport <= 0 || i < 0 || i >= len(g.widthsD) {
+		return
+	}
+	x, w := cellBounds(g.widthsD, i, g.metric)
+	// layout.Position is a value type, so g.hList.Position is mutated through a
+	// pointer rather than through a local copy.
+	pos := &g.hList.Position
+	if x >= pos.Offset && x+w <= pos.Offset+viewport {
+		return // fully visible: never nudge the viewport under the user
+	}
+	const slack = 8 // px of breathing room so the focus ring is not flush to the edge
+	maxOff := max(pos.Length-viewport, 0)
+	switch {
+	case x < pos.Offset:
+		pos.Offset = max(x-slack, 0) // off to the left
+	default: // off to the right
+		pos.Offset = min(x+w+slack-viewport, maxOff)
+	}
+	pos.Offset = min(max(pos.Offset, 0), maxOff)
+	pos.BeforeEnd = true
+}
 
 func (g *Grid) handleHeaderEvents(gtx layout.Context, p GridProps, seen []colTag) {
 	for _, tag := range seen {

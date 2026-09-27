@@ -295,14 +295,15 @@ func (a *App) setSelRow(i int) {
 	a.win.Invalidate()
 }
 
-// setCellCol moves the cell cursor. A no-op when the column does not change,
-// so holding an arrow key does not repaint forever. Scroll-follow is P4-C2,
-// which adds the horizontal scroller this cursor needs to stay visible.
+// setCellCol moves the cell cursor and scrolls it into view, now that columns
+// can sit outside the viewport (P4-C2). A no-op when the column does not
+// change, so holding an arrow key does not repaint forever.
 func (a *App) setCellCol(i int) {
 	if i == a.cellCol {
 		return
 	}
 	a.cellCol = i
+	a.grid.EnsureCellVisible(i)
 	a.win.Invalidate()
 }
 
@@ -565,6 +566,9 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 		Col:      a.cellCol,
 		Focused:  a.zone == zoneGrid,
 		TableKey: snap.SelKey,
+		OnInvalidate: func() {
+			a.win.Invalidate()
+		},
 		OnSort: func(col string, dir db.SortDir) {
 			gen := a.state.SetSort(col, dir)
 			a.restartStreamGen(gen)
