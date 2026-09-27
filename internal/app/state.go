@@ -59,6 +59,12 @@ type State struct {
 	cancel     context.CancelFunc
 	selRow     int
 	showDetail bool
+
+	// writeCancel is the scope for in-flight writes (P5-A1). Separate from
+	// cancel because writes must outlive a table switch.
+	writeCancel context.CancelFunc
+	// selHow is the pending post-write selection intent; see selectHow.
+	selHow selectHow
 }
 
 func (s *State) Snapshot() Snapshot {
@@ -200,6 +206,9 @@ func (s *State) AppendPage(gen int, rows [][][]byte, ms int64, final bool) {
 	s.lastMS = ms
 	if final {
 		s.loading = false
+		// A write-triggered reload re-establishes the selection here, once the
+		// full extent of the stream is known (see applyPendingSelectLocked).
+		s.applyPendingSelectLocked(len(merged))
 	}
 }
 
@@ -249,6 +258,12 @@ func (s *State) cancelScopeLocked() {
 // (Close may block; never on the UI thread).
 func (s *State) dropLocked() {
 	s.cancelScopeLocked()
+	// A write in flight is bound to the connection, not to the table, so it
+	// dies with the connection rather than surviving into the next one.
+	if s.writeCancel != nil {
+		s.writeCancel()
+		s.writeCancel = nil
+	}
 	if c := s.conn; c != nil {
 		go c.Close()
 	}
@@ -271,4 +286,83 @@ func nodeKey(n db.Node) string {
 		return n.Name
 	}
 	return n.Schema + "." + n.Name
+}
+
+// selectHow is where the row selection should land after a write-triggered
+// reload. A write invalidates every cached page, so the view reloads from
+// scratch and the selection has to be re-established deliberately.
+type selectHow uint8
+
+const (
+	howNone selectHow = iota
+	// afterKeep: the row is still at the same index. An UPDATE that does not
+	// move the sort position lands back where it was.
+	afterKeep
+	// afterShiftUp: the row is one line earlier, because a DELETE moved every
+	// later row up under OFFSET paging.
+	afterShiftUp
+	// afterEnd: select the last row that loaded, for an INSERT.
+	afterEnd
+)
+
+// writeScope returns a context for a write, cancelled only when the connection
+// closes. It deliberately does not go through queryScope: queryScope cancels
+// whatever is in flight, so a write launched through it would kill the page
+// load filling the grid, and a table switch would abandon a half-applied edit.
+//
+// This is plans §3.3 read literally — "closing a connection cancels the previous
+// context" — rather than §3.2's "switching tables … cancels", which is correct
+// for reads and wrong for writes.
+func (s *State) writeScope() (context.Context, context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	if s.writeCancel != nil {
+		s.writeCancel() // supersede any earlier unclaimed scope
+	}
+	s.writeCancel = cancel
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		if s.writeCancel != nil {
+			s.writeCancel = nil
+		}
+		s.mu.Unlock()
+	}
+}
+
+// selectAfter records where the selection should land once a reloaded stream
+// finishes. Without it the user's place is simply gone, because
+// resetStreamLocked clears selRow and every write reloads the stream.
+func (s *State) selectAfter(how selectHow) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.selHow = how
+}
+
+// applyPendingSelect moves the selection onto reloaded rows, clamped to what
+// actually arrived. The intent is consumed once.
+func (s *State) applyPendingSelect(loaded int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.applyPendingSelectLocked(loaded)
+}
+
+// applyPendingSelectLocked is applyPendingSelect for callers already holding the
+// lock (AppendPage).
+func (s *State) applyPendingSelectLocked(loaded int) {
+	how := s.selHow
+	s.selHow = howNone
+	if how == howNone || loaded <= 0 {
+		return
+	}
+	want := s.selRow
+	switch how {
+	case afterShiftUp:
+		want--
+	case afterEnd:
+		want = loaded - 1
+	}
+	want = min(max(want, 0), loaded-1)
+	s.selRow = want
 }

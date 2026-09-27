@@ -53,6 +53,35 @@ type GridProps struct {
 type rowTag int
 
 // colTag identifies a column edge for resize and sort input.
+// nullToken is what the inline editor shows for, and accepts as, SQL NULL.
+// The dbeaver and sqlite3 CLI both use this convention; it is the first thing a
+// database-literate user will try. The trade-off is that the literal 4-character
+// string "NULL" cannot be stored through the editor.
+const nullToken = "NULL"
+
+// parseEditValue converts editor text to a cell value. A bare NULL in any case,
+// on a nullable column, becomes SQL NULL; anything else is stored verbatim as
+// text, including the empty string.
+//
+// notNull reports the refusal case: typing NULL into a NOT NULL column is far
+// more likely a slip than an intent, and silently storing the string "NULL"
+// would be worse than saying so.
+// ParseEditValue is parseEditValue, for the app layer which needs to turn editor
+// text into a cell value before handing it to the database.
+func ParseEditValue(text string, nullable bool) (val []byte, notNull bool) {
+	return parseEditValue(text, nullable)
+}
+
+func parseEditValue(text string, nullable bool) (val []byte, notNull bool) {
+	if strings.EqualFold(text, nullToken) {
+		if !nullable {
+			return nil, true
+		}
+		return nil, false
+	}
+	return []byte(text), false
+}
+
 type colTag int
 
 // Grid is the grid's persistent widget state; one instance per mounted grid.
@@ -74,6 +103,15 @@ type Grid struct {
 
 	drag      resizeDrag
 	hoverGrip int // column edge under the pointer, -1 = none
+
+	// Inline cell editor (P5-C2). One editor for the whole grid, since only one
+	// cell can be edited at a time; editing says which.
+	editor     widget.Editor
+	editing    bool // an edit is in progress; the shell drives commit/cancel
+	editRow    int
+	editCol    int
+	editStart  string // the value the edit began with, for cancel-to-revert
+	editCancel bool   // a cancel is pending; the editor still needs the event
 
 	// Last frame's geometry, kept so EnsureCellVisible can be called outside
 	// Layout (before it, since the scroller reads Position during layout).
@@ -100,8 +138,84 @@ func NewGrid() *Grid {
 		hoverCol:  -1,
 		hoverGrip: -1,
 		drag:      resizeDrag{col: -1},
+		editRow:   -1,
+		editCol:   -1,
 	}
+	g.editor.SingleLine = true
+	g.editor.Submit = true
 	return g
+}
+
+// CellEdit identifies the cell an inline edit targets. The shell decides what is
+// editable; the grid only knows where the editor goes.
+type CellEdit struct {
+	Row, Col int
+	// Value is the current cell bytes, or nil for SQL NULL. The editor shows
+	// "NULL" for nil rather than an empty box, so a blank editor is never
+	// ambiguous about what committing it would write.
+	Value []byte
+	// Nullable reports whether SQL NULL is an allowed value for this column,
+	// which decides whether the NULL token is honoured.
+	Nullable bool
+	// ReadOnly marks a cell that cannot be edited at all — a BLOB column, or a
+	// column of a table with no writable identity.
+	ReadOnly bool
+}
+
+// EditableCell reports whether a column can be edited at all. BLOB and binary
+// columns render as "<blob N B>" and have no text round-trip: modernc maps a
+// []byte argument to the BLOB type, so binding the displayed text would store
+// the wrong type. Postgres bytea is worse — it arrives as \x hex.
+func EditableCell(col db.Column) bool {
+	t := strings.ToUpper(col.DBType)
+	return !strings.Contains(t, "BLOB") && !strings.Contains(t, "BINARY")
+}
+
+// BeginEdit opens the inline editor on a cell. prefill seeds it with the
+// current value; pass false to start from an empty box (type-to-replace).
+func (g *Grid) BeginEdit(e CellEdit, prefill bool) {
+	g.editor.SingleLine = true
+	g.editor.Submit = true
+	g.editing, g.editRow, g.editCol = true, e.Row, e.Col
+	g.editStart = string(e.Value)
+	if prefill {
+		g.editor.SetText(string(e.Value))
+	} else {
+		g.editor.SetText("")
+	}
+}
+
+// EndEdit closes the editor and reports the text with whether it should be
+// committed. committed is false when the edit was cancelled.
+func (g *Grid) EndEdit(commit bool) (text string, committed bool) {
+	if !g.editing {
+		return "", false
+	}
+	text = g.editor.Text()
+	g.editing = false
+	g.editRow, g.editCol = -1, -1
+	return text, commit
+}
+
+// Editing reports whether an inline edit is in progress, so the shell can route
+// keys to the editor instead of the grid.
+func (g *Grid) Editing() bool { return g.editing }
+
+// EditPos returns the row and column under edit, or (-1, -1) when closed.
+func (g *Grid) EditPos() (int, int) { return g.editRow, g.editCol }
+
+// EditorTag is the focus tag for the inline editor. The shell hands it to Gio
+// when an edit begins and clears focus when it ends, so arrow keys are not
+// typed into the cell.
+func (g *Grid) EditorTag() event.Tag { return &g.editor }
+
+// Editable reports whether the column at index i is editable, so the shell can
+// refuse a write with a message instead of opening an editor that cannot commit.
+func Editable(cols []db.Column, i int) bool {
+	if i < 0 || i >= len(cols) {
+		return false
+	}
+	return EditableCell(cols[i])
 }
 
 // widthsFor returns the widths in effect for this frame: the user's stored
@@ -221,8 +335,15 @@ func textish(dbType string) bool {
 
 // FormatCell maps a raw db cell to display text. NULL ⇒ faint italic "NULL";
 // BLOB-typed columns render as `<blob N B>` regardless of payload (ui.md §4.1).
+//
+// The NULL test is `raw == nil`, not `len(raw) == 0`, and that distinction is
+// load-bearing since 2026-09-28. db.go defines a nil cell as SQL NULL and the
+// adapters honour it (internal/db/sqlite/page_impl.go skips nil, so row[i] stays
+// nil), but a zero-length non-nil slice is the empty string — a real, distinct
+// value. With the old length test the editor could never write "": the value
+// round-tripped to the database correctly and then rendered as NULL.
 func FormatCell(col db.Column, raw []byte) (txt string, isNull bool) {
-	if len(raw) == 0 {
+	if raw == nil {
 		return "NULL", true
 	}
 	if strings.Contains(strings.ToUpper(col.DBType), "BLOB") ||
@@ -587,10 +708,17 @@ func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths [
 		} else {
 			opts.txt = txt
 		}
+		// The cell being edited is drawn by the editor, not a label.
+		if g.editing && i == g.editRow && c == g.editCol {
+			g.drawCellEditor(gtx, mt, wpx, h, raw)
+			x += wpx
+			continue
+		}
 		drawClippedLabel(gtx, mt, opts)
 		// Cell cursor: a 1px Accent ring around the focused cell of the
-		// selected row (ui.md §2 focus ring).
-		if p.Focused && selected && c == p.Col {
+		// selected row (ui.md §2 focus ring). Suppressed while editing that
+		// cell, where the editor's own outline takes over.
+		if p.Focused && selected && c == p.Col && !(g.editing && i == g.editRow && c == g.editCol) {
 			ring := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
 			fillRing(gtx, wpx, h, 1, theme.Accent)
 			ring.Pop()
@@ -604,6 +732,48 @@ func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths [
 	stack.Pop()
 
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+}
+
+// drawCellEditor paints the inline editor over one cell. raw is the cell's
+// current value, used only to decide whether to show the NULL hint while the
+// editor is still empty.
+//
+// The editor is single-line and clipped exactly like a data label, so an edit
+// cannot change the grid's geometry or push the row taller.
+func (g *Grid) drawCellEditor(gtx layout.Context, mt *material.Theme, w, h int, raw []byte) {
+	ed := material.Editor(mt, &g.editor, " ")
+	ed.Font = theme.FaceMono
+	ed.TextSize = theme.SizeMono
+	// A NULL cell shows the word NULL rather than an empty box, so committing
+	// an untouched editor is never ambiguous about what it would write.
+	if g.editor.Len() == 0 && raw == nil {
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: nullToken, face: theme.FaceMono, size: theme.SizeMono,
+			color: theme.TextFaint, italic: true, w: w, h: h,
+		})
+	}
+	vt := op.Offset(image.Pt(0, (h-gtx.Sp(theme.SizeMono))/2)).Push(gtx.Ops)
+	ed.Layout(gtx)
+	vt.Pop()
+}
+
+// DrainEditor consumes the editor's own events. It returns the committed text
+// when Enter was pressed, so the shell can commit and advance.
+func (g *Grid) DrainEditor(gtx layout.Context) (text string, submitted bool) {
+	return g.drainEditor(gtx)
+}
+
+func (g *Grid) drainEditor(gtx layout.Context) (text string, submitted bool) {
+	for {
+		ev, ok := g.editor.Update(gtx)
+		if !ok {
+			break
+		}
+		if sub, isSubmit := ev.(widget.SubmitEvent); isSubmit {
+			text, submitted = sub.Text, true
+		}
+	}
+	return text, submitted
 }
 
 // handleRowEvents processes press events for rows visible this frame.

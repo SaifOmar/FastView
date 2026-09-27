@@ -56,6 +56,11 @@ type App struct {
 	detail    *ui.RowDetail
 	filterRow *ui.FilterRow
 	errPanel  *ui.ErrorPanel
+	confirm   *ui.ConfirmPanel
+
+	// pendingAdvance is the row-selection nudge a committed edit applies once
+	// the reloaded stream lands: 1 for Enter, -1 for Shift+Tab.
+	pendingAdvance int
 
 	openArg string
 }
@@ -74,6 +79,7 @@ func New(win *gioapp.Window, openArg string) *App {
 		detail:    ui.NewRowDetail(),
 		filterRow: ui.NewFilterRow(),
 		errPanel:  ui.NewErrorPanel(),
+		confirm:   ui.NewConfirmPanel(),
 		openArg:   openArg,
 	}
 	if r, err := LoadRecents(); err == nil {

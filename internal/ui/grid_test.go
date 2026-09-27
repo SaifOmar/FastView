@@ -46,7 +46,9 @@ func TestFormatCell(t *testing.T) {
 		isNull bool
 	}{
 		{"null cell", db.Column{DBType: "TEXT"}, nil, "NULL", true},
-		{"empty cell treated as null", db.Column{DBType: "TEXT"}, []byte{}, "NULL", true},
+		// An empty string is a real value, not NULL: since P5-C1 the editor can
+		// write one, and rendering it as NULL would show the user the wrong thing.
+		{"empty string is not null", db.Column{DBType: "TEXT"}, []byte{}, "", false},
 		{"plain text", db.Column{DBType: "TEXT"}, []byte("hello"), "hello", false},
 		{"blob renders size", db.Column{DBType: "BLOB"}, make([]byte, 42), "<blob 42 B>", false},
 		{"binary variant", db.Column{DBType: "VARBINARY(16)"}, make([]byte, 7), "<blob 7 B>", false},
@@ -292,5 +294,125 @@ func TestEnsureCellVisible(t *testing.T) {
 	g.EnsureCellVisible(0)
 	if got := g.hList.Position.Offset; got != 0 || g.hList.Position.Offset > 300 {
 		t.Errorf("offset %d escaped the clamp", got)
+	}
+}
+
+func TestEditableCell(t *testing.T) {
+	tests := []struct {
+		dbType string
+		want   bool
+	}{
+		{"INTEGER", true},
+		{"TEXT", true},
+		{"REAL", true},
+		{"NUMERIC", true},
+		{"BOOLEAN", true},
+		{"TIMESTAMP", true},
+		{"VARCHAR(20)", true},
+		{"", true},
+		// BLOB and binary types have no text round-trip: the cell renders as
+		// "<blob N B>" and Postgres bytea arrives as \x hex.
+		{"BLOB", false},
+		{"VARBINARY(16)", false},
+		{"blob", false},
+		{"BINARY", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dbType, func(t *testing.T) {
+			if got := EditableCell(db.Column{DBType: tt.dbType}); got != tt.want {
+				t.Errorf("EditableCell(%q) = %v, want %v", tt.dbType, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEditableOutOfRange(t *testing.T) {
+	cols := []db.Column{{Name: "a"}}
+	if Editable(cols, -1) {
+		t.Error("a negative index reported editable")
+	}
+	if Editable(cols, 5) {
+		t.Error("an out-of-range index reported editable")
+	}
+}
+
+func TestParseEditValue(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		nullable bool
+		wantVal  string
+		wantNil  bool
+		notNull  bool
+	}{
+		{"plain text", "hello", true, "hello", false, false},
+		// The empty string is a real value, not NULL: db.go defines nil as NULL.
+		{"empty string stays empty", "", true, "", false, false},
+		{"NULL on a nullable column becomes SQL NULL", "NULL", true, "", true, false},
+		{"lowercase null too", "null", true, "", true, false},
+		{"mixed case null too", "Null", true, "", true, false},
+		// Typing NULL into a NOT NULL column is a slip, not an intent.
+		{"NULL on a NOT NULL column is refused", "NULL", false, "", true, true},
+		{"lowercase null on a NOT NULL column is refused", "null", false, "", true, true},
+		// Only the bare token is NULL; "NULLX" is text.
+		{"NULL with a suffix is text", "NULLX", true, "NULLX", false, false},
+		{"lowercase null with a prefix is text", "xnull", true, "xnull", false, false},
+		{"null with surrounding spaces is text", " NULL ", true, " NULL ", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			val, notNull := ParseEditValue(tt.text, tt.nullable)
+			if notNull != tt.notNull {
+				t.Errorf("notNull = %v, want %v", notNull, tt.notNull)
+			}
+			if tt.wantNil {
+				if val != nil {
+					t.Errorf("val = %q, want nil for SQL NULL", val)
+				}
+				return
+			}
+			if val == nil {
+				t.Fatalf("val = nil, want %q", tt.wantVal)
+			}
+			if string(val) != tt.wantVal {
+				t.Errorf("val = %q, want %q", val, tt.wantVal)
+			}
+		})
+	}
+}
+
+func TestBeginEndEdit(t *testing.T) {
+	g := NewGrid()
+	if g.Editing() {
+		t.Error("a fresh grid reports an edit in progress")
+	}
+	if r, c := g.EditPos(); r != -1 || c != -1 {
+		t.Errorf("EditPos on a fresh grid = (%d, %d), want (-1, -1)", r, c)
+	}
+
+	g.BeginEdit(CellEdit{Row: 3, Col: 2, Value: []byte("old")}, true)
+	if !g.Editing() {
+		t.Fatal("BeginEdit did not open the editor")
+	}
+	if r, c := g.EditPos(); r != 3 || c != 2 {
+		t.Errorf("EditPos = (%d, %d), want (3, 2)", r, c)
+	}
+	if _, committed := g.EndEdit(true); !committed {
+		t.Error("EndEdit(true) did not report a commit")
+	}
+	if g.Editing() {
+		t.Error("EndEdit left the editor open")
+	}
+
+	g.BeginEdit(CellEdit{Row: 0, Col: 0}, false)
+	if _, committed := g.EndEdit(false); committed {
+		t.Error("EndEdit(false) reported a commit")
+	}
+}
+
+func TestEndEditWithoutBegin(t *testing.T) {
+	g := NewGrid()
+	if _, committed := g.EndEdit(true); committed {
+		t.Error("EndEdit committed an edit that was never opened")
 	}
 }

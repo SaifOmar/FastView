@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"fastview/internal/db"
 )
@@ -22,6 +23,13 @@ import (
 type FakeConn struct {
 	rowsPerTable int
 	tables       []fakeTable
+
+	// Write overlays (P5-C3). Keyed by table, row index and column index, so the
+	// generator stays a pure function and a written-to fake is still
+	// deterministic.
+	mu       sync.Mutex
+	overlays map[overlayKey][]byte
+	deleted  map[string][]int
 }
 
 type fakeTable struct {
@@ -93,7 +101,9 @@ func (f *FakeConn) Count(ctx context.Context, table string) (int64, error) {
 	}
 	for _, t := range f.tables {
 		if t.node.Name == table {
-			return int64(f.rowsPerTable), nil
+			// Deleted rows must not be counted, or the statusbar's total
+			// disagrees with the stream after a delete.
+			return int64(f.rowsPerTable - len(f.deleted[t.node.Name])), nil
 		}
 	}
 	return 0, fmt.Errorf("count: unknown table %q", table)
@@ -140,15 +150,23 @@ func (f *FakeConn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
 			return less(idx[a], idx[b])
 		})
 	}
-	if q.Offset >= len(idx) {
-		return &db.Page{Offset: q.Offset}, nil
+	// Paging walks the live set: deleted rows are skipped, so they vanish from
+	// the stream and later rows shift up, exactly as a real DELETE would.
+	live := make([]int, 0, len(idx))
+	for _, i := range idx {
+		if !f.isDeleted(t.node.Name, i) {
+			live = append(live, i)
+		}
 	}
-	end := min(q.Offset+q.Limit, len(idx))
+	if q.Offset >= len(live) {
+		return &db.Page{Offset: q.Offset}, ctx.Err()
+	}
+	end := min(q.Offset+q.Limit, len(live))
 	rows := make([][][]byte, 0, end-q.Offset)
-	for _, i := range idx[q.Offset:end] {
+	for _, i := range live[q.Offset:end] {
 		cells := make([][]byte, len(t.cols))
 		for c := range t.cols {
-			cells[c] = f.cell(t, i, c) // nil = SQL NULL per contract
+			cells[c] = f.cellAt(t, i, c) // nil = SQL NULL per contract
 		}
 		rows = append(rows, cells)
 	}
@@ -293,3 +311,190 @@ func hash64(key string) uint64 {
 func hashByte(key string) byte {
 	return byte(hash64(key))
 }
+
+// --- write side (P5-C3) -----------------------------------------------------
+//
+// The fake implements db.Writer so the inline editor, the confirm dialog and
+// the whole write path are developable and testable without a real database —
+// which is the point of the fake (agents.md §8: C consumes mocks, not real DBs).
+//
+// Writes are stored as an overlay on top of the generated data rather than
+// mutating it, so the generator stays a pure function of (table, row, column)
+// and a fake that has been written to is still deterministic.
+
+type overlayKey struct {
+	table string
+	row   int
+	col   int
+}
+
+// ensureOverlay initializes the write maps. Callers hold f.mu.
+func (f *FakeConn) ensureOverlay() {
+	if f.overlays == nil {
+		f.overlays = map[overlayKey][]byte{}
+	}
+	if f.deleted == nil {
+		f.deleted = map[string][]int{}
+	}
+}
+
+// cellAt returns the effective value of one cell: the overlay if a write has
+// touched it, otherwise the generated value.
+func (f *FakeConn) cellAt(t *fakeTable, row, c int) []byte {
+	if v, ok := f.overlays[overlayKey{t.node.Name, row, c}]; ok {
+		return v
+	}
+	return f.cell(t, row, c)
+}
+
+// findRow locates a row by its primary key value, returning its index. The fake
+// assigns PKs as row+1, so this is a lookup rather than a scan.
+func (f *FakeConn) findRow(t *fakeTable, pkVal []byte) (int, error) {
+	pk := -1
+	for i, c := range t.cols {
+		if c.IsPK {
+			pk = i
+			break
+		}
+	}
+	if pk < 0 {
+		return 0, fmt.Errorf("fake: table %q has no primary key", t.node.Name)
+	}
+	for r := 0; r < f.rowsPerTable; r++ {
+		if string(f.cellAt(t, r, pk)) == string(pkVal) {
+			return r, nil
+		}
+	}
+	return 0, fmt.Errorf("fake: no row with %s = %q in %q", t.cols[pk].Name, pkVal, t.node.Name)
+}
+
+// colIndexOf resolves a column name to its index, mirroring the adapter's
+// case-insensitive catalog lookup.
+func (f *FakeConn) colIndexOf(t *fakeTable, name string) (int, error) {
+	if i, ok := colIndex(t.cols, name); ok {
+		return i, nil
+	}
+	return 0, fmt.Errorf("fake: column %q is not in %q", name, t.node.Name)
+}
+
+// editableRef resolves a table plus primary key, refusing what db.Editable
+// refuses, so the fake exercises the same guards the real adapter does.
+func (f *FakeConn) editableRef(table string) (*fakeTable, int, error) {
+	t := f.table(table)
+	if t == nil {
+		return nil, 0, fmt.Errorf("fake: unknown table %q", table)
+	}
+	if _, ok := db.Editable(t.node); !ok {
+		return nil, 0, fmt.Errorf("fake: %q has no single-column primary key", table)
+	}
+	for i, c := range t.cols {
+		if c.IsPK {
+			return t, i, nil
+		}
+	}
+	return nil, 0, fmt.Errorf("fake: %q has no single-column primary key", table)
+}
+
+// UpdateCell overrides one cell, by row identity.
+func (f *FakeConn) UpdateCell(ctx context.Context, table, pkCol string, pkVal []byte, col string, val []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("fake update: %w", err)
+	}
+	t, _, err := f.editableRef(table)
+	if err != nil {
+		return err
+	}
+	if _, err := f.colIndexOf(t, pkCol); err != nil {
+		return fmt.Errorf("fake update: %w", err)
+	}
+	ci, err := f.colIndexOf(t, col)
+	if err != nil {
+		return fmt.Errorf("fake update: %w", err)
+	}
+	r, err := f.findRow(t, pkVal)
+	if err != nil {
+		return err
+	}
+	f.ensureOverlay()
+	f.overlays[overlayKey{t.node.Name, r, ci}] = val
+	return nil
+}
+
+// InsertRow appends an override for a new row, and extends the generated set by
+// one so the row is actually visible in the next page.
+func (f *FakeConn) InsertRow(ctx context.Context, table string, cols []string, vals [][]byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("fake insert: %w", err)
+	}
+	t, pkIdx, err := f.editableRef(table)
+	if err != nil {
+		return err
+	}
+	if len(cols) != len(vals) {
+		return fmt.Errorf("fake insert: %d column names for %d values", len(cols), len(vals))
+	}
+	// The new row is the one past the end of the generated set.
+	row := f.rowsPerTable
+	supplied := make([]bool, len(t.cols))
+	for i, name := range cols {
+		ci, err := f.colIndexOf(t, name)
+		if err != nil {
+			return fmt.Errorf("fake insert: %w", err)
+		}
+		if !t.cols[ci].Nullable && vals[i] == nil {
+			return fmt.Errorf("fake insert: %s is NOT NULL", t.cols[ci].Name)
+		}
+		supplied[ci] = true
+	}
+	// Anything not supplied keeps its generated value, so the fake behaves like a
+	// table with defaults rather than one that nulls every omitted column.
+	f.ensureOverlay()
+	for i, name := range cols {
+		ci, _ := f.colIndexOf(t, name)
+		f.overlays[overlayKey{t.node.Name, row, ci}] = vals[i]
+	}
+	_ = pkIdx
+	f.rowsPerTable++
+	return nil
+}
+
+// DeleteRow records a tombstone so the row is skipped by Page, which is what a
+// real delete looks like from the read path.
+func (f *FakeConn) DeleteRow(ctx context.Context, table, pkCol string, pkVal []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("fake delete: %w", err)
+	}
+	t, _, err := f.editableRef(table)
+	if err != nil {
+		return err
+	}
+	if _, err := f.colIndexOf(t, pkCol); err != nil {
+		return fmt.Errorf("fake delete: %w", err)
+	}
+	r, err := f.findRow(t, pkVal)
+	if err != nil {
+		return err
+	}
+	f.ensureOverlay()
+	f.deleted[t.node.Name] = append(f.deleted[t.node.Name], r)
+	return nil
+}
+
+// isDeleted reports whether a row index has been removed. Nil-map safe, so it
+// works on a fresh fake that has never been written to.
+func (f *FakeConn) isDeleted(table string, row int) bool {
+	for _, r := range f.deleted[table] {
+		if r == row {
+			return true
+		}
+	}
+	return false
+}
+
+var _ db.Writer = (*FakeConn)(nil)

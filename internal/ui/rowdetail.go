@@ -28,8 +28,11 @@ type RowDetailProps struct {
 	Table    string
 	RowIndex int // 0-based within table; displayed as #N+1
 	Columns  []db.Column
-	Cells    []string // display-ready values; shorter than Columns → NULL
-	OnClose  func()
+	// Cells carries the row's values. A nil entry is SQL NULL and a
+	// zero-length non-nil entry is the empty string — the pane must not
+	// collapse the two, or it contradicts the grid.
+	Cells   [][]byte
+	OnClose func()
 }
 
 // RowDetail holds the pane's persistent state.
@@ -158,20 +161,16 @@ func (d *RowDetail) kvRow(gtx layout.Context, mt *material.Theme, p RowDetailPro
 		top.Pop()
 	}
 
-	val := ""
-	isNull := true
-	if i < len(p.Cells) {
-		val = p.Cells[i]
-		isNull = val == ""
-	}
 	opts := labelOpts{
 		face: theme.FaceMono, size: theme.SizeMono,
 		color: theme.Text, w: rowW - keyW, h: h,
 	}
-	if isNull {
+	if i >= len(p.Cells) || p.Cells[i] == nil {
+		// Missing or nil: SQL NULL. A zero-length non-nil cell is the empty
+		// string and falls through to the else branch.
 		opts.txt, opts.color, opts.italic = "NULL", theme.TextFaint, true
 	} else {
-		opts.txt = val
+		opts.txt = string(p.Cells[i])
 	}
 	drawClippedLabel(gtx, mt, opts)
 

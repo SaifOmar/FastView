@@ -205,3 +205,190 @@ func TestFakeCountAndClose(t *testing.T) {
 
 // Compile-time interface check.
 var _ db.Conn = (*FakeConn)(nil)
+
+// The fake's write side exists so the editor and the confirm flow are testable
+// without a database, which means the read side has to reflect the writes.
+
+func TestFakeUpdateCellVisibleInPage(t *testing.T) {
+	f := NewFakeConn(20)
+	ctx := context.Background()
+	pg, err := f.Page(ctx, db.PageQuery{Table: "users", Limit: 5, SortCol: "id", SortDir: db.SortAsc})
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	before := string(pg.Rows[1][1]) // id=2, name
+	if err := f.UpdateCell(ctx, "users", "id", []byte("2"), "name", []byte("edited")); err != nil {
+		t.Fatalf("UpdateCell: %v", err)
+	}
+	pg, err = f.Page(ctx, db.PageQuery{Table: "users", Limit: 5, SortCol: "id", SortDir: db.SortAsc})
+	if err != nil {
+		t.Fatalf("re-page: %v", err)
+	}
+	if got := string(pg.Rows[1][1]); got != "edited" {
+		t.Errorf("name = %q, want %q (was %q)", got, "edited", before)
+	}
+	// Neighbours must be untouched.
+	if got := string(pg.Rows[2][1]); got == "edited" {
+		t.Error("the write leaked into the next row")
+	}
+}
+
+func TestFakeUpdateCellNullAndEmpty(t *testing.T) {
+	f := NewFakeConn(10)
+	ctx := context.Background()
+	if err := f.UpdateCell(ctx, "users", "id", []byte("1"), "email", nil); err != nil {
+		t.Fatalf("set NULL: %v", err)
+	}
+	if err := f.UpdateCell(ctx, "users", "id", []byte("2"), "email", []byte{}); err != nil {
+		t.Fatalf("set empty: %v", err)
+	}
+	pg, err := f.Page(ctx, db.PageQuery{Table: "users", Limit: 5, SortCol: "id", SortDir: db.SortAsc})
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if pg.Rows[0][2] != nil {
+		t.Errorf("the NULL cell came back as %q", pg.Rows[0][2])
+	}
+	if pg.Rows[1][2] == nil {
+		t.Error("the empty-string cell came back as nil")
+	}
+}
+
+// A delete must remove the row from the stream and shift later rows up, which is
+// what makes the shell's afterShiftUp selection arithmetic correct.
+func TestFakeDeleteRowShiftsStream(t *testing.T) {
+	f := NewFakeConn(10)
+	ctx := context.Background()
+	q := db.PageQuery{Table: "users", Limit: 10, SortCol: "id", SortDir: db.SortAsc}
+	pg, err := f.Page(ctx, q)
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if len(pg.Rows) != 10 {
+		t.Fatalf("got %d rows, want 10", len(pg.Rows))
+	}
+	third := string(pg.Rows[2][0]) // the id of the row about to go
+	fourth := string(pg.Rows[3][0])
+
+	if err := f.DeleteRow(ctx, "users", "id", []byte(third)); err != nil {
+		t.Fatalf("DeleteRow: %v", err)
+	}
+	pg, err = f.Page(ctx, q)
+	if err != nil {
+		t.Fatalf("re-page: %v", err)
+	}
+	if len(pg.Rows) != 9 {
+		t.Errorf("got %d rows after the delete, want 9", len(pg.Rows))
+	}
+	if got := string(pg.Rows[2][0]); got != fourth {
+		t.Errorf("row 2 is now %q, want the old row 3 (%q) — the stream did not shift up", got, fourth)
+	}
+	n, err := f.Count(ctx, "users")
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 9 {
+		t.Errorf("Count = %d, want 9 — the count disagrees with the stream", n)
+	}
+}
+
+func TestFakeInsertRowVisibleAtEnd(t *testing.T) {
+	f := NewFakeConn(5)
+	ctx := context.Background()
+	cols := []string{"id", "name"}
+	vals := [][]byte{[]byte("99"), []byte("new row")}
+	if err := f.InsertRow(ctx, "users", cols, vals); err != nil {
+		t.Fatalf("InsertRow: %v", err)
+	}
+	pg, err := f.Page(ctx, db.PageQuery{Table: "users", Limit: 10, SortCol: "id", SortDir: db.SortAsc})
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	if len(pg.Rows) != 6 {
+		t.Fatalf("got %d rows, want 6", len(pg.Rows))
+	}
+	last := pg.Rows[len(pg.Rows)-1]
+	if string(last[0]) != "99" || string(last[1]) != "new row" {
+		t.Errorf("last row = %q, %q; want 99, \"new row\"", last[0], last[1])
+	}
+}
+
+// The guards the real adapter applies must apply here too, or UI code would
+// pass its tests against a fake that permits what the database rejects.
+func TestFakeWritesRefuseUneditableTables(t *testing.T) {
+	f := NewFakeConn(5)
+	ctx := context.Background()
+	tests := []struct {
+		name  string
+		table string
+	}{
+		{"a view has no writable identity", "v_recent_orders"},
+		{"an index has no columns at all", "idx_users_email"},
+		{"an unknown table", "nope"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := f.UpdateCell(ctx, tt.table, "id", []byte("1"), "name", []byte("x")); err == nil {
+				t.Error("UpdateCell succeeded")
+			}
+			if err := f.DeleteRow(ctx, tt.table, "id", []byte("1")); err == nil {
+				t.Error("DeleteRow succeeded")
+			}
+			if err := f.InsertRow(ctx, tt.table, []string{"id"}, [][]byte{[]byte("1")}); err == nil {
+				t.Error("InsertRow succeeded")
+			}
+		})
+	}
+}
+
+func TestFakeWritesRejectUnknownColumns(t *testing.T) {
+	f := NewFakeConn(5)
+	ctx := context.Background()
+	bad := `name; DROP TABLE users`
+	if err := f.UpdateCell(ctx, "users", "id", []byte("1"), bad, []byte("x")); err == nil {
+		t.Error("UpdateCell accepted an unknown column")
+	}
+	if err := f.UpdateCell(ctx, "users", bad, []byte("1"), "name", []byte("x")); err == nil {
+		t.Error("UpdateCell accepted an unknown pk column")
+	}
+	if err := f.InsertRow(ctx, "users", []string{bad}, [][]byte{[]byte("x")}); err == nil {
+		t.Error("InsertRow accepted an unknown column")
+	}
+}
+
+func TestFakeWriteMissingRow(t *testing.T) {
+	f := NewFakeConn(5)
+	ctx := context.Background()
+	if err := f.UpdateCell(ctx, "users", "id", []byte("9999"), "name", []byte("x")); err == nil {
+		t.Error("updating a non-existent row succeeded")
+	}
+	if err := f.DeleteRow(ctx, "users", "id", []byte("9999")); err == nil {
+		t.Error("deleting a non-existent row succeeded")
+	}
+}
+
+// A NOT NULL column cannot take NULL, and the fake must say so rather than
+// accepting what SQLite would reject.
+func TestFakeInsertRejectsNullInNotNullColumn(t *testing.T) {
+	f := NewFakeConn(5)
+	err := f.InsertRow(context.Background(), "users",
+		[]string{"id", "name"}, [][]byte{[]byte("99"), nil})
+	if err == nil {
+		t.Fatal("inserting NULL into the NOT NULL name column succeeded")
+	}
+}
+
+func TestFakeWriteHonoursContext(t *testing.T) {
+	f := NewFakeConn(5)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := f.UpdateCell(ctx, "users", "id", []byte("1"), "name", []byte("x")); err == nil {
+		t.Error("UpdateCell ignored a cancelled context")
+	}
+	if err := f.DeleteRow(ctx, "users", "id", []byte("1")); err == nil {
+		t.Error("DeleteRow ignored a cancelled context")
+	}
+	if err := f.InsertRow(ctx, "users", []string{"id"}, [][]byte{[]byte("1")}); err == nil {
+		t.Error("InsertRow ignored a cancelled context")
+	}
+}

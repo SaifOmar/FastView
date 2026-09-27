@@ -37,13 +37,17 @@ func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
 	if snap.View == viewConnect || !snap.Connected {
 		return a.layoutConnectScreen(gtx)
 	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(a.layoutToolbar),
 		layout.Flexed(1, a.layoutBody),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return a.layoutStatusbar(gtx, snap)
 		}),
 	)
+	// The confirm dialog paints last so it sits above the whole shell, scrim
+	// included (P5-C1).
+	a.confirm.Layout(gtx, a.th)
+	return dims
 }
 
 // handleKeys processes the window-level keyboard map (ui.md §7). Every
@@ -52,6 +56,18 @@ func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
 // deliberately superseded: the platform walks every registered event.Op tag
 // (app/window.go:685), which here would mean every visible grid row.
 func (a *App) handleKeys(gtx layout.Context) {
+	// An open confirm dialog captures everything. This must come first: the
+	// Delete key that opened it would otherwise reach the grid and re-fire.
+	if a.confirm.Open() {
+		a.confirm.HandleKeys(gtx)
+		return
+	}
+	// A cell edit captures Enter, Tab and the arrow keys, so they move the
+	// editor's caret rather than the grid's selection.
+	if a.grid.Editing() {
+		a.handleCellEditKeys(gtx)
+		return
+	}
 	// Clicking the filter editor gives it Gio focus directly, bypassing the Tab
 	// ring. Syncing here keeps the zone and the real focus in agreement, so grid
 	// arrow keys are never typed into the fragment box.
@@ -241,6 +257,40 @@ func (a *App) stepSidebar(delta int, props ui.SidebarProps) {
 	a.setSidebarKey(a.sidebar.CursorStep(props, a.sidebarKey, delta))
 }
 
+// handleCellEditKeys routes keys while an inline cell edit is open (P5-C1).
+// Enter commits, Escape cancels, Tab commits and moves sideways. The editor
+// itself owns the caret keys, so this only handles the commit triggers.
+func (a *App) handleCellEditKeys(gtx layout.Context) {
+	// The editor's own Submit event fires on Enter; reading it is the only way
+	// to tell a commit from a keystroke the editor swallowed.
+	if text, submitted := a.grid.DrainEditor(gtx); submitted {
+		a.applyEditText(gtx, text, 1)
+		return
+	}
+	switch {
+	case a.pressed(gtx, key.Filter{Name: key.NameEscape}):
+		a.cancelCellEdit(gtx)
+	case a.pressed(gtx, key.Filter{Name: key.NameTab, Optional: key.ModShift}):
+		a.commitEditorText(gtx, -1)
+	case a.pressed(gtx, key.Filter{Name: key.NameTab}):
+		a.commitEditorText(gtx, 1)
+	}
+}
+
+// commitEditorText commits the open editor and nudges the row selection.
+func (a *App) commitEditorText(gtx layout.Context, advance int) {
+	text, _ := a.grid.EndEdit(true)
+	gtx.Execute(key.FocusCmd{Tag: nil})
+	a.applyEditText(gtx, text, advance)
+}
+
+// applyEditText runs the write for a committed editor value and records how far
+// to move the row selection once the reload lands.
+func (a *App) applyEditText(gtx layout.Context, text string, advance int) {
+	a.pendingAdvance = advance
+	a.commitCellEdit(gtx, advance)
+}
+
 // handleGridKeys drives row and cell cursors plus the grid-scoped copy
 // shortcuts (ui.md §7). Keys that ui.md leaves unscoped (export, refresh,
 // connect, filter focus) are handled globally instead. The filter zone has no
@@ -270,6 +320,19 @@ func (a *App) handleGridKeys(gtx layout.Context) {
 		a.setCellCol(clampCol(a.cellCol, 1, cols))
 	case a.pressed(gtx, key.Filter{Name: key.NameLeftArrow}):
 		a.setCellCol(clampCol(a.cellCol, -1, cols))
+	case a.pressed(gtx, key.Filter{Name: key.NameF2}):
+		a.beginCellEdit(gtx, false) // edit the cursor cell, prefilled
+	// Gio has no key.NameInsert: xkb_unix.go maps the numpad key to
+	// NameDeleteForward and explicitly does not support XKB_KEY_KP_Insert.
+	// The Insert key is not a named key in Gio at all, so Ctrl+I is the
+	// binding — the one chord that reaches the same intent on every layout.
+	case a.pressed(gtx, key.Filter{Name: "I", Required: key.ModShortcut}):
+		a.insertRow(gtx)
+	// NameDeleteForward is the forward Delete key (not Backspace), which is
+	// what "delete this row" should mean. Backspace keeps its text-editing role
+	// inside the inline editor.
+	case a.pressed(gtx, key.Filter{Name: key.NameDeleteForward}):
+		a.deleteSelectedRow(gtx)
 	case a.pressed(gtx, key.Filter{Name: key.NameReturn}),
 		a.pressed(gtx, key.Filter{Name: key.NameEnter}):
 		if snap.SelRow >= 0 {
@@ -620,11 +683,10 @@ func (a *App) layoutDetail(gtx layout.Context) layout.Dimensions {
 	if !snap.ShowDetail || snap.SelRow < 0 || snap.SelRow >= len(snap.Rows) {
 		return layout.Dimensions{}
 	}
+	// Cells pass through unchanged: the nil/empty distinction is what tells the
+	// pane SQL NULL from the empty string, and copying them into strings here
+	// is what used to destroy it.
 	row := snap.Rows[snap.SelRow]
-	cells := make([]string, len(row))
-	for i, c := range row {
-		cells[i] = string(c)
-	}
 	w := gtx.Metric.Dp(theme.RowDetailW)
 	gtx.Constraints = layout.Exact(image.Pt(w, gtx.Constraints.Max.Y))
 	fillRect(gtx, theme.Surface)
@@ -640,7 +702,7 @@ func (a *App) layoutDetail(gtx layout.Context) layout.Dimensions {
 		Table:    snap.SelNode.Name,
 		RowIndex: absoluteRowIndex(snap),
 		Columns:  snap.SelNode.Columns,
-		Cells:    cells,
+		Cells:    row,
 		OnClose: func() {
 			a.state.ToggleDetail()
 			a.win.Invalidate()

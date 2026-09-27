@@ -50,6 +50,11 @@ func (s *Statusbar) ShowMessage(msg string, isErr bool) {
 	s.msg, s.msgAt, s.msgIsErr = msg, time.Now(), isErr
 }
 
+// ClearMessage empties the transient slot immediately, skipping the hold and
+// fade. The write path uses it when a "saving…" notice is superseded, so a
+// stale progress message cannot linger over the result.
+func (s *Statusbar) ClearMessage() { s.msg = "" }
+
 // messageAlpha returns the current opacity of the transient message:
 // 1 while held, then linear fade to 0 over messageFade (ui.md §6).
 func (s *Statusbar) messageAlpha(now time.Time) float64 {
