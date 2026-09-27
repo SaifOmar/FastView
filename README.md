@@ -69,8 +69,9 @@ packaging. Wayland resolves it correctly.
 
 ## Keyboard
 
-`Tab` and `Shift+Tab` cycle four zones — toolbar, sidebar, grid, filter — with
-a visible focus ring. Keys act on the focused zone, so the grid's arrow keys
+Every action is a click or a double-click first; these are shortcuts, not the
+way in. `Tab` and `Shift+Tab` cycle four zones — toolbar, sidebar, grid, filter —
+with a visible focus ring. Keys act on the focused zone, so the grid's arrow keys
 never type into the filter box.
 
 | Keys | Action |
@@ -88,9 +89,13 @@ never type into the filter box.
 | grid `←` `→` | move the cell cursor (scroll follows) |
 | `PgUp` `PgDn` | page the viewport |
 | grid `Home` `End` | first / last loaded row |
+| `F2` | edit the focused cell, prefilled (double-click replaces instead) |
+| `Enter` | open the row inspector |
 | `Ctrl+C` | copy the focused cell |
 | `Shift+Ctrl+C` | copy the selected row as TSV |
 | `Ctrl+E` | export the current view to CSV |
+| `Ctrl+I` | insert a row |
+| `Delete` | delete the selected row, after confirmation |
 | `F5` / `Ctrl+R` | refresh the catalog and current page |
 
 Column widths are dragged on the header's column edges, with a 6px hit area and
@@ -103,22 +108,22 @@ delete-row binding is not reached.
 
 ## Editing rows
 
-Click a row, then a column, and press **F2** — or just start typing to replace
-the cell. `Enter` commits and moves down, `Esc` cancels, `Tab` commits and moves
-sideways. **Ctrl+I** inserts a row, **Delete** removes the selected one after
-you confirm.
+Everything is reachable with the mouse:
 
-| Action | Key |
-|---|---|
-| edit the cell under the cursor | `F2`, or start typing |
-| commit | `Enter` (down) · `Tab` (right) · `Shift+Tab` (left) |
-| cancel | `Esc` |
-| insert a row | `Ctrl+I` |
-| delete the selected row | `Delete` |
+- **Double-click a cell** to edit it. Single click selects, as usual.
+- **Right-click a cell** for a menu: edit cell, copy cell, copy row, row info,
+  insert row below, delete row.
+- **Toolbar buttons** — *Row info*, *Insert row*, *Delete row* — sit at the
+  right end of the toolbar. They grey out when the table cannot be written, and
+  clicking a greyed one tells you why.
 
-Type `NULL` in a nullable column to store SQL NULL, the way the `sqlite3` and
-DBeaver editors do. Every other value is stored as you typed it; the column's own
-affinity applies the conversion. Deleting a row is unundoable, so it asks first.
+While a cell is being edited: `Enter` commits and moves down, `Tab` commits and
+moves right, `Shift+Tab` commits and moves left, `Esc` cancels. Type `NULL` in a
+nullable column to store SQL NULL, the way the `sqlite3` and DBeaver editors do.
+Every other value is stored as you typed it; the column's own affinity applies
+the conversion.
+
+Deleting a row cannot be undone, so it always asks first.
 
 > **FastView opens your database read-write.** That is a change from earlier
 > versions, which were strictly read-only. There is no undo, and no read-only
