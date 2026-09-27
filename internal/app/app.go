@@ -14,7 +14,9 @@ import (
 	"time"
 
 	gioapp "gioui.org/app"
+	"gioui.org/font/gofont"
 	"gioui.org/op"
+	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
@@ -105,8 +107,23 @@ func New(win *gioapp.Window, openArg string) *App {
 
 // newTheme builds the material theme with FastView's warm dark palette
 // so stock widgets (buttons, editors) match the custom-painted chrome.
+//
+// The shaper is not left as material.NewTheme's zero value. A zero text.Shaper
+// builds itself with SYSTEM fonts only, and Gio's embedded collection is never
+// loaded — so theme.FaceMono ("Go Mono") did not resolve and every grid cell,
+// row-detail value, filter field and editor-bar field rendered in whatever
+// proportional system font happened to be installed. ui.md §3 requires the
+// embedded Go fonts, and pinning them here is also what makes rendering
+// deterministic across machines, which the headless golden tests depend on.
+//
+// NoSystemFonts matters as much as the collection: with system fonts loaded the
+// output would differ per machine, so goldens would never be stable.
 func newTheme() *material.Theme {
 	th := material.NewTheme()
+	th.Shaper = text.NewShaper(
+		text.NoSystemFonts(),
+		text.WithCollection(gofont.Collection()),
+	)
 	th.Palette.Bg = color.NRGBA(theme.Bg)
 	th.Palette.Fg = color.NRGBA(theme.Text)
 	th.Palette.ContrastBg = color.NRGBA(theme.Accent)

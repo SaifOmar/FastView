@@ -294,9 +294,14 @@ func (a *App) deleteSelectedRow(gtx layout.Context) {
 // committing downward, -1 for Shift+Tab. Zero means leave it alone.
 func (a *App) runWrite(kind string, do func(context.Context) error, connID string, how selectHow, advance int) {
 	ctx, done := a.state.writeScope()
-	defer done()
 	a.busyWrite(kind)
+	// done() cancels the write scope, so it must run when the WRITE finishes, not
+	// when runWrite returns. A `defer done()` here fired the moment this function
+	// returned — microseconds after the goroutine was spawned — and the write ran
+	// against a dead context, was discarded by the ctx.Err() check below, and
+	// reported nothing. Every insert, edit and delete was a silent no-op.
 	go func() {
+		defer done()
 		err := do(ctx)
 		if ctx.Err() != nil {
 			// Cancelled, so nothing was applied and there is nothing to report.
