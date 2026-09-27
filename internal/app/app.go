@@ -57,6 +57,10 @@ type App struct {
 	filterRow *ui.FilterRow
 	errPanel  *ui.ErrorPanel
 	confirm   *ui.ConfirmPanel
+	menu      *ui.ContextMenu
+	// menuItems mirrors what openRowMenu built, so dispatchMenu can act on the
+	// clicked index without rebuilding the list (P5-C3).
+	menuItems []ui.MenuItem
 
 	// pendingAdvance is the row-selection nudge a committed edit applies once
 	// the reloaded stream lands: 1 for Enter, -1 for Shift+Tab.
@@ -80,6 +84,7 @@ func New(win *gioapp.Window, openArg string) *App {
 		filterRow: ui.NewFilterRow(),
 		errPanel:  ui.NewErrorPanel(),
 		confirm:   ui.NewConfirmPanel(),
+		menu:      ui.NewContextMenu(),
 		openArg:   openArg,
 	}
 	if r, err := LoadRecents(); err == nil {

@@ -25,11 +25,17 @@ type shellWidgets struct {
 	btnOpen    widget.Clickable
 	btnExport  widget.Clickable
 	btnRefresh widget.Clickable
+	// Row and cell actions (P5-C3, mouse-first). The write path is reachable
+	// from the toolbar so a user who never right-clicks can still do
+	// everything; the context menu is the faster route once discovered.
+	btnInfo   widget.Clickable
+	btnInsert widget.Clickable
+	btnDelete widget.Clickable
 }
 
 // toolbarButtons is the toolbar's activation order for the keyboard cursor
 // (ui.md §7). Must stay in sync with the button layout in layoutToolbar.
-var toolbarButtons = []string{"open", "export", "refresh"}
+var toolbarButtons = []string{"open", "export", "refresh", "info", "insert", "delete"}
 
 func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
 	a.handleKeys(gtx)
@@ -44,9 +50,15 @@ func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
 			return a.layoutStatusbar(gtx, snap)
 		}),
 	)
-	// The confirm dialog paints last so it sits above the whole shell, scrim
-	// included (P5-C1).
+	// The context menu paints over the whole shell (P5-C3), and the confirm
+	// dialog over that, so the two never stack.
+	a.menu.Layout(gtx, a.th)
 	a.confirm.Layout(gtx, a.th)
+	// Menu clicks are dispatched here, after layout, where the clipboard and
+	// editor calls have a layout.Context to work with.
+	if i, ok := a.menu.TakePending(); ok {
+		a.dispatchMenu(gtx, i)
+	}
 	return dims
 }
 
@@ -60,6 +72,15 @@ func (a *App) handleKeys(gtx layout.Context) {
 	// Delete key that opened it would otherwise reach the grid and re-fire.
 	if a.confirm.Open() {
 		a.confirm.HandleKeys(gtx)
+		return
+	}
+	// An open context menu is transient: Escape and the arrow keys move within
+	// it, and nothing behind it responds to a stray Enter.
+	if a.menu.IsOpen() {
+		if a.pressed(gtx, key.Filter{Name: key.NameEscape}) {
+			a.menu.Close()
+			a.win.Invalidate()
+		}
 		return
 	}
 	// A cell edit captures Enter, Tab and the arrow keys, so they move the
@@ -157,13 +178,12 @@ func (a *App) pressed(gtx layout.Context, f key.Filter) bool {
 }
 
 // handleToolbarKeys drives the toolbar button cursor (ui.md §7 amendment).
+//
+// The arrow-key path is a keyboard convenience over a toolbar that is
+// mouse-first: every button is a real widget.Clickable, so clicking always
+// works and this only adds Enter activation for the focused one.
 func (a *App) handleToolbarKeys(gtx layout.Context) {
-	snap := a.state.Snapshot()
-	dataReady := snap.Connected && snap.HasSel
-	// Disabled buttons (Export/Refresh before any data) are skipped so Enter
-	// cannot fire a no-op that looks broken.
-	enabled := map[int]bool{0: true, 1: dataReady, 2: dataReady}
-
+	enabled := a.toolbarEnabled()
 	if a.pressed(gtx, key.Filter{Name: key.NameDownArrow}) ||
 		a.pressed(gtx, key.Filter{Name: key.NameRightArrow}) {
 		a.moveToolbarCursor(1, enabled)
@@ -174,18 +194,53 @@ func (a *App) handleToolbarKeys(gtx layout.Context) {
 	}
 	if a.pressed(gtx, key.Filter{Name: key.NameReturn}) ||
 		a.pressed(gtx, key.Filter{Name: key.NameEnter}) {
-		switch a.toolbarIdx {
-		case 0:
-			a.state.SetView(viewConnect)
-		case 1:
-			if dataReady {
-				a.exportCSV()
-			}
-		case 2:
-			a.refreshCurrent()
-		}
+		a.activateToolbar(gtx, a.toolbarIdx)
 		a.win.Invalidate()
 	}
+}
+
+// toolbarEnabled reports, per toolbar button, whether its action can apply
+// right now. The keyboard cursor skips disabled buttons so Enter cannot fire a
+// no-op; the buttons themselves render greyed but stay clickable so a
+// right-click-style explanation can be shown.
+func (a *App) toolbarEnabled() map[int]bool {
+	snap := a.state.Snapshot()
+	dataReady := snap.Connected && snap.HasSel
+	hasRow := dataReady && snap.SelRow >= 0 && snap.SelRow < len(snap.Rows)
+	_, writable := db.Editable(snap.SelNode)
+	return map[int]bool{
+		0: true,               // Open…
+		1: dataReady,          // Export CSV
+		2: dataReady,          // Refresh
+		3: hasRow,             // Row info
+		4: writable,           // Insert row
+		5: writable && hasRow, // Delete row
+	}
+}
+
+// activateToolbar performs button idx's action. Shared by the click handler and
+// the Enter key so the two cannot drift apart.
+func (a *App) activateToolbar(gtx layout.Context, idx int) {
+	snap := a.state.Snapshot()
+	enabled := a.toolbarEnabled()
+	if idx < 0 || idx >= len(toolbarButtons) || !enabled[idx] {
+		return
+	}
+	switch toolbarButtons[idx] {
+	case "open":
+		a.state.SetView(viewConnect)
+	case "export":
+		a.exportCSV()
+	case "refresh":
+		a.refreshCurrent()
+	case "info":
+		a.toggleDetail()
+	case "insert":
+		a.insertRow(gtx)
+	case "delete":
+		a.deleteSelectedRow(gtx)
+	}
+	_ = snap
 }
 
 func (a *App) moveToolbarCursor(delta int, enabled map[int]bool) {
@@ -335,9 +390,13 @@ func (a *App) handleGridKeys(gtx layout.Context) {
 		a.deleteSelectedRow(gtx)
 	case a.pressed(gtx, key.Filter{Name: key.NameReturn}),
 		a.pressed(gtx, key.Filter{Name: key.NameEnter}):
+		// Enter opens the row inspector, the keyboard counterpart to the
+		// toolbar's Row info button and the context menu's "Row info". Enter
+		// deliberately does NOT edit a cell: double-click is the mouse path for
+		// that, and Enter while editing still commits, so giving Enter two
+		// meanings in the same zone would be ambiguous.
 		if snap.SelRow >= 0 {
-			a.state.ToggleDetail()
-			a.win.Invalidate()
+			a.toggleDetail()
 		}
 	case a.pressed(gtx, key.Filter{Name: "C", Required: key.ModShortcut, Optional: key.ModShift}):
 		a.copySelectedRow(gtx) // Shift+Ctrl+C: whole row as TSV
@@ -452,25 +511,27 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Max.X, h))
 	fillRect(gtx, theme.Surface)
 
-	snap := a.state.Snapshot()
-	dataReady := snap.Connected && snap.HasSel
+	enabled := a.toolbarEnabled()
 
-	for a.w.btnOpen.Clicked(gtx) {
-		a.state.SetView(viewConnect)
-		a.win.Invalidate()
+	// Clicks dispatch through the same path as the Enter key, so a button and
+	// its shortcut can never behave differently.
+	clicks := []*widget.Clickable{
+		&a.w.btnOpen, &a.w.btnExport, &a.w.btnRefresh,
+		&a.w.btnInfo, &a.w.btnInsert, &a.w.btnDelete,
 	}
-	for a.w.btnRefresh.Clicked(gtx) {
-		if !dataReady {
-			continue // nothing loaded yet — Refresh is a no-op, not an error
-		}
-		a.refreshCurrent()
-		snap = a.state.Snapshot()
-	}
-	for a.w.btnExport.Clicked(gtx) {
-		if !dataReady {
+	for i, b := range clicks {
+		if !b.Clicked(gtx) {
 			continue
 		}
-		a.exportCSV()
+		// A greyed button still gets clicked, and says why rather than doing
+		// nothing: the reason is usually "this table has no primary key", which
+		// is the one thing a first-time user cannot guess.
+		if !enabled[i] {
+			a.postMsg(a.toolbarDisabledReason(i), true)
+			a.win.Invalidate()
+			continue
+		}
+		a.activateToolbar(gtx, i)
 	}
 
 	btn := func(c *widget.Clickable, label string, enabled, focused bool) layout.Widget {
@@ -511,6 +572,8 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	rowY := (h - btnH) / 2
 	focusedBtn := func(i int) bool { return a.zone == zoneToolbar && a.toolbarIdx == i }
 	row := op.Offset(image.Pt(gtx.Dp(theme.Sp12), rowY)).Push(gtx.Ops)
+	// Left group: connection and data. Right group: the row actions, pushed to
+	// the far side of the toolbar so the write path reads as its own cluster.
 	layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(90))
@@ -519,12 +582,32 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(gap(theme.Sp8)),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(120))
-			return btn(&a.w.btnExport, "Export CSV", dataReady, focusedBtn(1))(gtx)
+			return btn(&a.w.btnExport, "Export CSV", enabled[1], focusedBtn(1))(gtx)
 		}),
 		layout.Rigid(gap(theme.Sp8)),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(100))
-			return btn(&a.w.btnRefresh, "Refresh", dataReady, focusedBtn(2))(gtx)
+			return btn(&a.w.btnRefresh, "Refresh", enabled[2], focusedBtn(2))(gtx)
+		}),
+		// Spacer pushes the row actions to the trailing edge. A Flexed gap
+		// collapses to nothing when the window is too narrow, so the actions
+		// stay reachable at any size.
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			return layout.Dimensions{Size: image.Pt(0, 0)}
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(80))
+			return btn(&a.w.btnInfo, "Row info", enabled[3], focusedBtn(3))(gtx)
+		}),
+		layout.Rigid(gap(theme.Sp8)),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(100))
+			return btn(&a.w.btnInsert, "Insert row", enabled[4], focusedBtn(4))(gtx)
+		}),
+		layout.Rigid(gap(theme.Sp8)),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(100))
+			return btn(&a.w.btnDelete, "Delete row", enabled[5], focusedBtn(5))(gtx)
 		}),
 	)
 	row.Pop()
@@ -649,10 +732,18 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 			a.win.Invalidate()
 		},
 	})
-	if a.grid.PendingActivate >= 0 {
-		a.state.ToggleDetail()
-		a.grid.PendingActivate = -1
-		a.win.Invalidate()
+	// Mouse gestures are applied after layout, because starting an edit needs a
+	// layout.Context to hand Gio the focus command, and the layout is the only
+	// place one exists (P5-C3).
+	if a.grid.PendingEdit.Row >= 0 {
+		t := a.grid.PendingEdit
+		a.grid.PendingEdit.Col = -1
+		a.editTarget(t, snap)
+	}
+	if a.grid.PendingMenu.Row >= 0 {
+		t := a.grid.PendingMenu
+		a.grid.PendingMenu.Col = -1
+		a.openRowMenu(t)
 	}
 	return dims
 }
@@ -766,4 +857,24 @@ func gap(d unit.Dp) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{Size: image.Pt(gtx.Metric.Dp(d), 0)}
 	}
+}
+
+// toolbarDisabledReason explains why a greyed toolbar button cannot act. The
+// write actions are the ones that need it: "this table has no primary key" is
+// not something a user can guess, and a button that does nothing on click
+// looks broken.
+func (a *App) toolbarDisabledReason(idx int) string {
+	snap := a.state.Snapshot()
+	switch toolbarButtons[idx] {
+	case "export", "refresh":
+		return "select a table first"
+	case "info":
+		return "select a row first"
+	case "insert", "delete":
+		if snap.SelRow < 0 || snap.SelRow >= len(snap.Rows) {
+			return "select a row first"
+		}
+		return snap.SelNode.Name + " has no single-column primary key, so its rows cannot be changed"
+	}
+	return "not available"
 }

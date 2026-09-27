@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"slices"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"gioui.org/widget"
 
 	"fastview/internal/db"
+	"fastview/internal/ui/theme"
 )
 
 func TestDefaultWidths(t *testing.T) {
@@ -414,5 +416,82 @@ func TestEndEditWithoutBegin(t *testing.T) {
 	g := NewGrid()
 	if _, committed := g.EndEdit(true); committed {
 		t.Error("EndEdit committed an edit that was never opened")
+	}
+}
+
+// CellAt decides which cell a right-click targets, so a delete aimed at one row
+// must never land on another.
+func TestCellAt(t *testing.T) {
+	g := NewGrid()
+	g.metric = px                       // 1:1, so dp == px in the expectations
+	g.widthsD = []unit.Dp{100, 200, 50} // 350px of columns
+	g.lastRowCount = 10
+
+	rowH := px.Dp(theme.GridRowH)
+	tests := []struct {
+		name    string
+		at      image.Point
+		wantRow int
+		wantCol int
+		ok      bool
+	}{
+		{"the first cell", image.Pt(0, 0), 0, 0, true},
+		{"inside the first column", image.Pt(99, rowH), 1, 0, true},
+		{"the second column starts at 100", image.Pt(100, rowH), 1, 1, true},
+		{"the third column starts at 300", image.Pt(300, rowH), 1, 2, true},
+		{"past the last column clamps to it", image.Pt(999, rowH), 1, 2, true},
+		{"a point below the data resolves to nothing", image.Pt(0, rowH*10), 0, 0, false},
+		{"a point above the viewport resolves to nothing", image.Pt(0, -1), 0, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := g.CellAt(tt.at)
+			if ok != tt.ok {
+				t.Fatalf("ok = %v, want %v", ok, tt.ok)
+			}
+			if !ok {
+				return
+			}
+			if got.Row != tt.wantRow || got.Col != tt.wantCol {
+				t.Errorf("CellAt(%v) = (%d,%d), want (%d,%d)", tt.at, got.Row, got.Col, tt.wantRow, tt.wantCol)
+			}
+		})
+	}
+}
+
+// Before the first Layout there is no geometry, so a click must resolve to
+// nothing rather than to row 0 of a guess.
+func TestCellAtBeforeLayout(t *testing.T) {
+	g := NewGrid()
+	if _, ok := g.CellAt(image.Pt(10, 10)); ok {
+		t.Error("CellAt resolved with no widths set")
+	}
+}
+
+// colAt maps x to a column; the last column absorbs any overshoot, so a click
+// in the dead space to the right of the grid still targets the last column
+// rather than failing.
+func TestColAt(t *testing.T) {
+	g := NewGrid()
+	g.metric = px
+	g.widthsD = []unit.Dp{100, 200}
+	tests := []struct {
+		x    int
+		want int
+	}{
+		{0, 0},
+		{99, 0},
+		{100, 1},
+		{299, 1},
+		{300, 1},
+		{5000, 1},
+	}
+	for _, tt := range tests {
+		if got := g.colAt(tt.x); got != tt.want {
+			t.Errorf("colAt(%d) = %d, want %d", tt.x, got, tt.want)
+		}
+	}
+	if got := g.colAt(0); got != 0 {
+		t.Errorf("colAt with no widths = %d, want 0", got)
 	}
 }

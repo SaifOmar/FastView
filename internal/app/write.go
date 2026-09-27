@@ -60,20 +60,48 @@ func (a *App) editableCell(snap Snapshot) (db.Column, bool, string) {
 // beginCellEdit opens the inline editor on the cursor cell. replace starts from
 // an empty box (type-to-replace) rather than prefilling the current value.
 func (a *App) beginCellEdit(gtx layout.Context, replace bool) {
-	snap := a.state.Snapshot()
-	col, ok, why := a.editableCell(snap)
-	if !ok {
-		a.postMsg(why, true)
+	a.editTarget(ui.GridTarget{Row: a.state.Snapshot().SelRow, Col: a.cellCol, Replace: replace}, a.state.Snapshot())
+}
+
+// editTarget opens the editor on an explicit cell, for a double-click (P5-C3).
+// The row is the selection the click just made, so a double-click on a cell
+// that is not the selected row still edits the cell the user actually hit.
+func (a *App) editTarget(t ui.GridTarget, snap Snapshot) {
+	if t.Row < 0 || t.Row >= len(snap.Rows) {
 		return
 	}
+	cols := snap.SelNode.Columns
+	if t.Col < 0 || t.Col >= len(cols) {
+		return
+	}
+	// Move the selection and cell cursor to the target, so the editor, the row
+	// detail pane and any later write all refer to the same cell.
+	a.state.SetSelRow(t.Row)
+	a.cellCol = t.Col
+	a.grid.EnsureRowVisible(t.Row)
+	a.grid.EnsureCellVisible(t.Col)
+
+	col := cols[t.Col]
+	if !ui.EditableCell(col) {
+		a.postMsg(col.Name+" is a binary column and cannot be edited as text", true)
+		a.win.Invalidate()
+		return
+	}
+	if _, ok := db.Editable(snap.SelNode); !ok {
+		a.postMsg(snap.SelNode.Name+" has no single-column primary key, so its rows cannot be edited", true)
+		a.win.Invalidate()
+		return
+	}
+	var value []byte
+	if t.Col < len(snap.Rows[t.Row]) {
+		value = snap.Rows[t.Row][t.Col]
+	}
 	a.grid.BeginEdit(ui.CellEdit{
-		Row:      snap.SelRow,
-		Col:      a.cellCol,
-		Value:    snap.Rows[snap.SelRow][a.cellCol],
+		Row:      t.Row,
+		Col:      t.Col,
+		Value:    value,
 		Nullable: col.Nullable,
-	}, !replace)
-	// The editor needs real Gio focus, or arrow keys would still drive the grid.
-	gtx.Execute(key.FocusCmd{Tag: a.grid.EditorTag()})
+	}, !t.Replace)
 	a.win.Invalidate()
 }
 
@@ -249,3 +277,75 @@ func (a *App) runWrite(kind string, do func(context.Context) error, connID strin
 func (a *App) busyWrite(kind string) { a.statusbar.ShowMessage(kind+"…", false) }
 
 func (a *App) busyDone() { a.statusbar.ClearMessage() }
+
+// openRowMenu builds and shows the right-click menu for a cell (P5-C3).
+//
+// This is the primary way to reach insert and delete by mouse, so items carry
+// their keyboard shortcuts only as right-aligned hints — a user who never
+// learns a key can still do everything from here.
+//
+// The click is not acted on here: the menu reports the index and the shell
+// dispatches it after layout, where the clipboard and editor calls have a
+// layout.Context. See ui.ContextMenu.Pending.
+func (a *App) openRowMenu(t ui.GridTarget) {
+	snap := a.state.Snapshot()
+	if t.Row < 0 || t.Row >= len(snap.Rows) {
+		return
+	}
+	a.state.SetSelRow(t.Row)
+	if t.Col >= 0 {
+		a.cellCol = t.Col
+	}
+	// Keep the target on screen: a right-click near the bottom of the viewport
+	// may be on a row that a reload just shifted out of view.
+	a.grid.EnsureRowVisible(t.Row)
+	if t.Col >= 0 {
+		a.grid.EnsureCellVisible(t.Col)
+	}
+
+	cols := snap.SelNode.Columns
+	_, writable := db.Editable(snap.SelNode)
+	cellEditable := writable && t.Col >= 0 && t.Col < len(cols) && ui.EditableCell(cols[t.Col])
+	row := snap.Rows[t.Row]
+	hasCell := t.Col >= 0 && t.Col < len(row)
+
+	items := []ui.MenuItem{
+		{Label: "Edit cell", Shortcut: "F2", Disabled: !cellEditable},
+		{Label: "Copy cell", Shortcut: "Ctrl+C", Disabled: !hasCell},
+		{Label: "Copy row", Shortcut: "Shift+Ctrl+C"},
+		{Label: "Row info"},
+		{Label: "Insert row below", Shortcut: "Ctrl+I", Disabled: !writable},
+		{Label: "Delete row", Shortcut: "Del", Disabled: !writable, Danger: true},
+	}
+	a.menuItems = items
+	a.menu.Open(items, t.At)
+	a.win.Invalidate()
+}
+
+// dispatchMenu runs the item the user clicked. Menu order must match the items
+// built in openRowMenu.
+func (a *App) dispatchMenu(gtx layout.Context, i int) {
+	snap := a.state.Snapshot()
+	switch i {
+	case 0: // Edit cell — prefill, so an existing value can be tweaked
+		a.editTarget(ui.GridTarget{Row: snap.SelRow, Col: a.cellCol}, snap)
+	case 1:
+		a.copySelectedCell(gtx)
+	case 2:
+		a.copySelectedRow(gtx)
+	case 3:
+		a.toggleDetail()
+	case 4:
+		a.insertRow(gtx)
+	case 5:
+		a.deleteSelectedRow(gtx)
+	}
+	a.win.Invalidate()
+}
+
+// toggleDetail flips the row detail pane, shared by the toolbar Info button and
+// the context menu.
+func (a *App) toggleDetail() {
+	a.state.ToggleDetail()
+	a.win.Invalidate()
+}

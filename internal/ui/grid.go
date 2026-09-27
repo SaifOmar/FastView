@@ -52,6 +52,17 @@ type GridProps struct {
 // rowTag is a per-row input tag; value identity makes event lookup stable.
 type rowTag int
 
+// GridTarget is a cell a mouse gesture landed on.
+type GridTarget struct {
+	Row, Col int
+	// Replace asks for an editor that starts empty, so typing overwrites the
+	// cell instead of appending to it. Set for double-click; a click or F2
+	// prefills instead.
+	Replace bool
+	// At is the window-space position of the gesture, for placing a popup.
+	At image.Point
+}
+
 // colTag identifies a column edge for resize and sort input.
 // nullToken is what the inline editor shows for, and accepts as, SQL NULL.
 // The dbeaver and sqlite3 CLI both use this convention; it is the first thing a
@@ -89,10 +100,18 @@ type Grid struct {
 	list  layout.List
 	hList widget.List // horizontal scroller wrapping header + rows (P4-C2)
 
-	lastPress       time.Time
-	lastPressRow    int
-	hoverCol        int // header column under the pointer, -1 = none
-	PendingActivate int // row index of last double-click; consumer reads and resets to -1
+	lastPress    time.Time
+	lastPressRow int
+	hoverCol     int // header column under the pointer, -1 = none
+
+	// PendingEdit and PendingMenu are one-frame requests from a mouse gesture
+	// to the shell (P5-C3). The grid is a renderer and does not start an edit or
+	// open a menu itself: the shell owns the write path, the editor's Gio focus,
+	// and the menu's dismissal. RowValid false means "nothing pending".
+	PendingEdit GridTarget
+	PendingMenu GridTarget
+	RowValid    bool
+	MenuValid   bool
 
 	// Column widths, per table, for the session (ui.md §4.1: in memory, never
 	// on disk). Keyed by GridProps.TableKey so switching tables restores what
@@ -118,6 +137,14 @@ type Grid struct {
 	metric    unit.Metric
 	viewportW int
 
+	// bodyTag covers the row viewport. A right-click anywhere in it is delivered
+	// with coordinates relative to this op, so the cell under the pointer is a
+	// division and a column walk, not a tag per cell (P5-C3).
+	bodyTag struct{}
+	// lastRowCount is how many rows were painted last frame. It bounds a click
+	// from landing on empty space below the data.
+	lastRowCount int
+
 	onInvalidate func() // repaint hook, set per-frame from GridProps
 }
 
@@ -141,6 +168,8 @@ func NewGrid() *Grid {
 		editRow:   -1,
 		editCol:   -1,
 	}
+	g.PendingEdit.Col = -1
+	g.PendingMenu.Col = -1
 	g.editor.SingleLine = true
 	g.editor.Submit = true
 	return g
@@ -378,13 +407,22 @@ func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layou
 				return g.header(gtx, mt, p, widths)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				// Register the viewport as one input target, so a right-click
+				// anywhere in the data resolves to its cell through CellAt rather
+				// than needing a tag per cell (P5-C3). Gio delivers a pointer event
+				// to the topmost interested area, so this coexists with the per-row
+				// tags below: the rows sit inside it and win for their own bounds,
+				// while empty space beside and below them falls here.
+				event.Op(gtx.Ops, &g.bodyTag)
 				var seen []rowTag
 				dims := g.list.Layout(gtx, len(p.Rows), func(gtx layout.Context, i int) layout.Dimensions {
 					tag := rowTag(i)
 					seen = append(seen, tag)
 					return g.row(gtx, mt, p, widths, i, tag)
 				})
+				g.lastRowCount = len(p.Rows)
 				g.handleRowEvents(gtx, p, seen)
+				g.handleBodyEvents(gtx)
 				return dims
 			}),
 		)
@@ -776,7 +814,11 @@ func (g *Grid) drainEditor(gtx layout.Context) (text string, submitted bool) {
 	return text, submitted
 }
 
-// handleRowEvents processes press events for rows visible this frame.
+// handleRowEvents routes clicks and double-clicks for rows visible this frame
+// (P5-C3: mouse-first). A single click selects; a double-click opens the editor
+// on the cell under the pointer, which is what every spreadsheet and DB tool
+// does. Row detail moved to the toolbar's Info button and the context menu,
+// because double-click can only mean one thing.
 func (g *Grid) handleRowEvents(gtx layout.Context, p GridProps, seen []rowTag) {
 	now := gtx.Now
 	for _, tag := range seen {
@@ -790,11 +832,31 @@ func (g *Grid) handleRowEvents(gtx layout.Context, p GridProps, seen []rowTag) {
 				continue
 			}
 			i := int(tag)
+			// A right-click inside a row is handled by the row tag only to select
+			// it; the menu's cell resolution needs viewport-relative coordinates,
+			// which this tag's local space does not provide. handleBodyEvents
+			// covers the geometry.
+			if e.Buttons.Contain(pointer.ButtonSecondary) {
+				if p.OnSelect != nil {
+					p.OnSelect(i)
+				}
+				continue
+			}
+			if !e.Buttons.Contain(pointer.ButtonPrimary) {
+				continue
+			}
 			if p.OnSelect != nil {
 				p.OnSelect(i)
 			}
 			if now.Sub(g.lastPress) <= doubleClickWindow && g.lastPressRow == i {
-				g.PendingActivate = i
+				g.PendingEdit = GridTarget{
+					Row: i,
+					Col: g.colAt(int(e.Position.X)),
+					// A double-click replaces the cell, the way a spreadsheet
+					// does; the alternative (prefill) needs F2 or a click into
+					// the editor to reach.
+					Replace: true,
+				}
 				g.lastPress = time.Time{}
 			} else {
 				g.lastPress = now
@@ -802,4 +864,70 @@ func (g *Grid) handleRowEvents(gtx layout.Context, p GridProps, seen []rowTag) {
 			}
 		}
 	}
+}
+
+// CellAt maps a point in the row viewport's own coordinates to a cell. That is
+// the space a right-click is delivered in, since bodyTag is registered over the
+// viewport. Returns ok=false for a point past the last row.
+//
+// Pure and tested, because getting it wrong means a delete aimed at the wrong
+// row.
+func (g *Grid) CellAt(p image.Point) (GridTarget, bool) {
+	if len(g.widthsD) == 0 {
+		return GridTarget{}, false
+	}
+	rowH := g.metric.Dp(theme.GridRowH)
+	if rowH <= 0 || p.Y < 0 {
+		return GridTarget{}, false
+	}
+	row := p.Y / rowH
+	// Past the last loaded row: the click landed on empty space below the data.
+	if row >= g.lastRowCount {
+		return GridTarget{}, false
+	}
+	col := g.colAt(p.X)
+	if col < 0 {
+		return GridTarget{}, false
+	}
+	return GridTarget{Row: row, Col: col, At: p}, true
+}
+
+// handleBodyEvents resolves a right-click anywhere in the row viewport to the
+// cell under the pointer (P5-C3). A right-click on empty space below the data
+// opens nothing, which is why a cell must resolve first.
+func (g *Grid) handleBodyEvents(gtx layout.Context) {
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &g.bodyTag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		e, isPointer := ev.(pointer.Event)
+		if !isPointer || e.Kind != pointer.Press {
+			continue
+		}
+		if !e.Buttons.Contain(pointer.ButtonSecondary) {
+			continue
+		}
+		t, resolved := g.CellAt(image.Pt(int(e.Position.X), int(e.Position.Y)))
+		if !resolved {
+			continue
+		}
+		g.PendingMenu = t
+	}
+}
+
+// colAt maps a row-local x offset to a column index, or -1 past the last column.
+func (g *Grid) colAt(x int) int {
+	if len(g.widthsD) == 0 {
+		return -1
+	}
+	acc := 0
+	for i, w := range g.widthsD {
+		px := g.metric.Dp(w)
+		if x < acc+px {
+			return i
+		}
+		acc += px
+	}
+	return len(g.widthsD) - 1
 }
