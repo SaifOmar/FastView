@@ -17,7 +17,8 @@ Linux and Windows, from one codebase.
 - Sort by any column, filter with a raw `WHERE` fragment
 - Row inspector, and streaming CSV export of the current view to
   `$HOME/<table>.csv`
-- Read-only by design — connections open with `mode=ro` and `query_only(1)`
+- Edit rows, insert new ones, delete them — with a confirmation on delete
+- Opens SQLite **read-write** (see the warning below)
 - Postgres pages with keyset pagination when the table has a single-column
   primary key, `OFFSET` otherwise, under a per-page statement timeout.
   SQLite pages with `LIMIT`/`OFFSET`
@@ -96,11 +97,47 @@ Column widths are dragged on the header's column edges, with a 6px hit area and
 a 48px minimum. Widths are remembered per table for the session, never written
 to disk.
 
+`Delete` also deletes characters inside an open cell editor, the way
+`Backspace` does. The two never collide: while an edit is open, the grid's
+delete-row binding is not reached.
+
+## Editing rows
+
+Click a row, then a column, and press **F2** — or just start typing to replace
+the cell. `Enter` commits and moves down, `Esc` cancels, `Tab` commits and moves
+sideways. **Ctrl+I** inserts a row, **Delete** removes the selected one after
+you confirm.
+
+| Action | Key |
+|---|---|
+| edit the cell under the cursor | `F2`, or start typing |
+| commit | `Enter` (down) · `Tab` (right) · `Shift+Tab` (left) |
+| cancel | `Esc` |
+| insert a row | `Ctrl+I` |
+| delete the selected row | `Delete` |
+
+Type `NULL` in a nullable column to store SQL NULL, the way the `sqlite3` and
+DBeaver editors do. Every other value is stored as you typed it; the column's own
+affinity applies the conversion. Deleting a row is unundoable, so it asks first.
+
+> **FastView opens your database read-write.** That is a change from earlier
+> versions, which were strictly read-only. There is no undo, and no read-only
+> toggle — copy your file first if it matters.
+
 ## Notes and limits
 
 This is a toy, and it is deliberately incomplete:
 
-- **Read-only.** There is no DDL, no INSERT/UPDATE/DELETE, no transactions.
+- **The connection is writable and there is no undo.** FastView opens SQLite
+  read-write, so an edit is a real write to your file. Deleting a row asks
+  first, but there is no transaction history — a mistake means restoring from
+  your own backup.
+- **Edits need a primary key.** A row is addressed by its single-column primary
+  key, because a row's position in the grid is not a stable handle. Tables with
+  no PK, with a composite PK, plus views and indexes, are browse-only. Binary
+  columns are read-only too — there is no text editor for a BLOB.
+- **No DDL, no transactions.** There is no schema editor, and each write is its
+  own implicit transaction.
 - **No native file dialog.** Paths are typed or picked from recents, and CSV
   export always writes to `$HOME`. A real picker is planned, not built.
 - **The filter is a raw `WHERE` fragment.** That is the power-user escape
