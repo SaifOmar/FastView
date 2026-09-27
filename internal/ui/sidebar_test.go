@@ -155,3 +155,134 @@ func TestFormatEstRows(t *testing.T) {
 		}
 	}
 }
+
+func TestCursorStep(t *testing.T) {
+	// Expanded so column children are part of the walk; the cursor must be able
+	// to land on any painted row, not just tables.
+	nodes := sampleNodes()
+	s := NewSidebar()
+	s.ExpandNode("users", true)
+	props := SidebarProps{Nodes: nodes}
+
+	first := s.CursorStep(props, "", 0)
+	if first != "Tables" {
+		t.Fatalf("seeding the cursor on an empty key = %q, want %q", first, "Tables")
+	}
+
+	tests := []struct {
+		name  string
+		from  string
+		delta int
+		want  string
+	}{
+		{"down from first group", "Tables", 1, "users"},
+		{"down to a column child", "users", 1, "users#0"},
+		{"down past the last child reaches the next table", "users#1", 1, "main.orders"},
+		{"down into the next group", "main.orders", 1, "Views"},
+		{"up from second row", "users", -1, "Tables"},
+		{"up from the first row is a dead end", "Tables", -1, ""},
+		{"down from the last row is a dead end", "idx_users_name", 1, ""},
+		{"a huge delta runs off the end", "Tables", 999, ""},
+		{"a huge negative delta runs off the start", "idx_users_name", -999, ""},
+		{"an unknown key reports no move", "ghost", 1, ""},
+		{"staying put keeps the same row", "users", 0, "users"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := s.CursorStep(props, tt.from, tt.delta); got != tt.want {
+				t.Errorf("CursorStep(%q, %d) = %q, want %q", tt.from, tt.delta, got, tt.want)
+			}
+		})
+	}
+}
+
+// Walking down then back up must land where it started, or the cursor drifts
+// out of the tree over a long session.
+func TestCursorStepRoundTrip(t *testing.T) {
+	s := NewSidebar()
+	props := SidebarProps{Nodes: sampleNodes()}
+	all := rowKeys(s.flatten(props))
+	cur := ""
+	for i := 0; i < len(all)+5; i++ {
+		next := s.CursorStep(props, cur, 1)
+		if next == "" {
+			break
+		}
+		cur = next
+	}
+	if cur != all[len(all)-1] {
+		t.Errorf("walking down ended at %q, want the last row %q", cur, all[len(all)-1])
+	}
+	for i := 0; i < len(all)+5; i++ {
+		prev := s.CursorStep(props, cur, -1)
+		if prev == "" {
+			break
+		}
+		cur = prev
+	}
+	if cur != all[0] {
+		t.Errorf("walking back up ended at %q, want the first row %q", cur, all[0])
+	}
+}
+
+// Collapsing a group must not strand the cursor on a row that is no longer
+// painted.
+func TestCursorStepAfterCollapse(t *testing.T) {
+	s := NewSidebar()
+	props := SidebarProps{Nodes: sampleNodes()}
+	s.ExpandNode("users", true)
+	if got := s.CursorStep(props, "users#1", 1); got == "" {
+		t.Fatal("expected a row after the expanded users children")
+	}
+	s.ToggleGroup("Tables")
+	if got := s.CursorStep(props, "users#1", 1); got != "" {
+		t.Errorf("a collapsed-away row reported a move to %q, want no move", got)
+	}
+}
+
+func TestCursorActivate(t *testing.T) {
+	s := NewSidebar()
+	props := SidebarProps{Nodes: sampleNodes()}
+
+	if n, ok := s.CursorActivate(props, "main.orders"); !ok || n.Name != "orders" {
+		t.Errorf("activating the orders row = (%q, %v), want (orders, true)", n.Name, ok)
+	}
+	// Groups and column children are navigation stops, not tables to load.
+	if _, ok := s.CursorActivate(props, "Tables"); ok {
+		t.Error("activating a group row should not load a table")
+	}
+	s.ExpandNode("users", true)
+	if _, ok := s.CursorActivate(props, "users#0"); ok {
+		t.Error("activating a column child should not load a table")
+	}
+	if _, ok := s.CursorActivate(props, "ghost"); ok {
+		t.Error("activating an unknown key should not load a table")
+	}
+}
+
+func TestCursorToggle(t *testing.T) {
+	s := NewSidebar()
+	props := SidebarProps{Nodes: sampleNodes()}
+
+	// Groups collapse.
+	s.CursorToggle(props, "Tables")
+	if !s.collapsedGroups["Tables"] {
+		t.Error("toggling a group row should collapse it")
+	}
+	s.CursorToggle(props, "Tables")
+	if s.collapsedGroups["Tables"] {
+		t.Error("toggling a group row again should expand it")
+	}
+
+	// Table rows toggle their column children.
+	s.CursorToggle(props, "users")
+	if !s.expandedNodes["users"] {
+		t.Error("toggling a table row should show its columns")
+	}
+	// A column child and an unknown key are both no-ops.
+	s.CursorToggle(props, "users#0")
+	s.CursorToggle(props, "ghost")
+	if len(s.flatten(props)) == 0 {
+		t.Error("the tree collapsed unexpectedly")
+	}
+}

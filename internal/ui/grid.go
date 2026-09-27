@@ -14,6 +14,7 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -26,12 +27,17 @@ import (
 // GridProps is the UI-side seam defined in plans.md §4.
 // Shape updated 2026-08-26 via Contract Changelog proposal #1 (A+C LGTM):
 // Rows is rows-of-cells; nil cell = SQL NULL.
+// Col/Focused/TableKey added 2026-09-27 for the P4-C1 keyboard map and
+// P4-C2 column widths (plans.md §6 changelog).
 type GridProps struct {
 	Columns  []db.Column
 	Rows     [][][]byte // exactly what's on screen
 	SortCol  string
 	SortDir  db.SortDir
-	Selected int // row index within visible set, -1 = none
+	Selected int  // row index within visible set, -1 = none
+	Col      int  // cell cursor column, -1 = none
+	Focused  bool // grid holds focus → paint the cell cursor ring
+	TableKey string
 	OnSort   func(col string, dir db.SortDir)
 	OnSelect func(rowIdx int)
 	OnFilter func(fragment string)
@@ -55,6 +61,32 @@ type Grid struct {
 func NewGrid() *Grid {
 	return &Grid{list: layout.List{Axis: layout.Vertical}, hoverCol: -1, PendingActivate: -1}
 }
+
+// VisibleRows reports how many rows fit the viewport, used by the shell to
+// translate PgUp/PgDn into a row delta. Returns 0 before the first Layout.
+func (g *Grid) VisibleRows() int { return g.list.Position.Count }
+
+// EnsureRowVisible scrolls the minimum amount to bring row i into view, so
+// arrow-key navigation follows the selection. A no-op when the row is already
+// visible. Must be called before Layout — layout.List reads Position during
+// layout, so mutating it mid-frame would be clobbered.
+func (g *Grid) EnsureRowVisible(i int) {
+	first := g.list.Position.First
+	count := g.list.Position.Count
+	if count <= 0 {
+		return
+	}
+	switch {
+	case i < first:
+		g.list.ScrollTo(i)
+	case i >= first+count:
+		// Land the row at the bottom edge of the viewport.
+		g.list.ScrollTo(i - count + 1)
+	}
+}
+
+// ScrollRows moves the vertical viewport by n rows (PgUp/PgDn).
+func (g *Grid) ScrollRows(n int) { g.list.ScrollBy(float32(n)) }
 
 const doubleClickWindow = 300 * time.Millisecond
 
@@ -292,6 +324,13 @@ func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths [
 			opts.txt = txt
 		}
 		drawClippedLabel(gtx, mt, opts)
+		// Cell cursor: a 1px Accent ring around the focused cell of the
+		// selected row (ui.md §2 focus ring).
+		if p.Focused && selected && c == p.Col {
+			ring := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
+			fillRing(gtx, wpx, h, 1, theme.Accent)
+			ring.Pop()
+		}
 		x += wpx
 	}
 

@@ -121,6 +121,42 @@ func strokeRRect(gtx layout.Context, w, h, radius int, c colorNRGBA) {
 	stroke.Pop()
 }
 
+// fillRing draws a thickness-px ring inside the w×h rect at the current
+// transform — the focus ring (ui.md §2: 1px Accent). Filled edges rather than
+// a clip.Stroke because a stroke straddles its path, and the row/cell clips
+// callers already hold would shave it to half a pixel; four fills are always
+// exactly thickness px wide and need no clip cooperation.
+func fillRing(gtx layout.Context, w, h, thickness int, c colorNRGBA) {
+	if thickness <= 0 || w <= 0 || h <= 0 {
+		return
+	}
+	if t := 2 * thickness; t > w {
+		thickness = w / 2
+	}
+	if t := 2 * thickness; t > h {
+		thickness = h / 2
+	}
+	if thickness <= 0 {
+		return
+	}
+	edge := func(off image.Point, size image.Point) {
+		o := op.Offset(off).Push(gtx.Ops)
+		paintRect(gtx, size, c)
+		o.Pop()
+	}
+	edge(image.Pt(0, 0), image.Pt(w, thickness))                               // top
+	edge(image.Pt(0, h-thickness), image.Pt(w, thickness))                     // bottom
+	edge(image.Pt(0, thickness), image.Pt(thickness, h-2*thickness))           // left
+	edge(image.Pt(w-thickness, thickness), image.Pt(thickness, h-2*thickness)) // right
+}
+
+// FocusRingRRect draws the 1px Accent focus ring around a w×h rounded rect
+// (ui.md §2). Exported because the shell's toolbar buttons live in the app
+// package, and the radius-4 convention is a ui-package rule.
+func FocusRingRRect(gtx layout.Context, w, h, radius int, c colorNRGBA) {
+	strokeRRect(gtx, w, h, radius, c)
+}
+
 // drawChevron draws a small filled triangle at (x, cy) pointing right (collapsed)
 // or down (expanded). The triangle is vertically centered at cy with the given size.
 func drawChevron(gtx layout.Context, x, cy, size int, collapsed bool, col colorNRGBA) {

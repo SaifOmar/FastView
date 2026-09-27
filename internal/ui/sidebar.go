@@ -22,9 +22,11 @@ import (
 )
 
 // SidebarProps wires the sidebar to app state (C consumes; A integrates).
+// Focused added 2026-09-27 for the P4-C1 keyboard cursor (plans.md §6).
 type SidebarProps struct {
 	Nodes       []db.Node // catalog entries, any order — grouping is internal
 	Selected    string    // "schema.name" key of the selected node, "" = none
+	Focused     string    // row key under the keyboard cursor, "" = none
 	LoadingNode string    // node whose children are loading → spinner char
 	OnSelect    func(node db.Node)
 	OnExpand    func(node db.Node) []db.Column // lazy children when Columns empty
@@ -179,6 +181,66 @@ func (s *Sidebar) ExpandNode(key string, expand bool) {
 	s.expandedNodes[key] = expand
 }
 
+// CursorStep returns the key delta rows away from key in the current flattened
+// order, or "" when the move runs off either end. The app owns the cursor (it
+// owns SelRow too); the tree owns the ordering, so the two halves meet here.
+// A delta of 0 seeds the cursor onto the first row, which is how the sidebar
+// takes focus with nothing selected yet.
+func (s *Sidebar) CursorStep(p SidebarProps, key string, delta int) string {
+	rows := s.flatten(p)
+	idx := 0
+	if key != "" {
+		idx = -1
+		for i, r := range rows {
+			if r.key == key {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return "" // cursor row vanished (table closed, group collapsed)
+		}
+	}
+	next := idx + delta
+	if next < 0 || next >= len(rows) {
+		return ""
+	}
+	return rows[next].key
+}
+
+// CursorActivate reports the node under key when it is a table or view, so the
+// shell can load it exactly as a click would (ui.md §4.2). Groups and column
+// children are not activatable.
+func (s *Sidebar) CursorActivate(p SidebarProps, key string) (db.Node, bool) {
+	for _, r := range s.flatten(p) {
+		if r.key != key {
+			continue
+		}
+		if r.kind != rowItem {
+			return db.Node{}, false
+		}
+		return r.node, true
+	}
+	return db.Node{}, false
+}
+
+// CursorToggle collapses/expands the group under key, or shows/hides the
+// column children of the node under it — the keyboard equivalent of a click.
+func (s *Sidebar) CursorToggle(p SidebarProps, key string) {
+	for _, r := range s.flatten(p) {
+		if r.key != key {
+			continue
+		}
+		switch r.kind {
+		case rowGroup:
+			s.ToggleGroup(r.key)
+		case rowItem:
+			s.expandedNodes[r.key] = !s.expandedNodes[r.key]
+		}
+		return
+	}
+}
+
 func (s *Sidebar) Layout(gtx layout.Context, mt *material.Theme, p SidebarProps) layout.Dimensions {
 	rows := s.flatten(p)
 
@@ -207,6 +269,11 @@ func (s *Sidebar) drawRow(gtx layout.Context, mt *material.Theme, p SidebarProps
 	paintRect(gtx, image.Pt(rowW, h), bg)
 	if selected {
 		paintRect(gtx, image.Pt(gtx.Dp(2), h), theme.Accent)
+	}
+	// Keyboard cursor ring (ui.md §2). Drawn over the selection bar so the
+	// cursor is always identifiable, including on the selected row.
+	if p.Focused != "" && r.key == p.Focused {
+		fillRing(gtx, rowW, h, gtx.Dp(1), theme.Accent)
 	}
 
 	face := font.Font{}
@@ -321,16 +388,16 @@ func (s *Sidebar) handleEvents(gtx layout.Context, p SidebarProps, rows []sideba
 				if !known {
 					continue
 				}
-			switch r.kind {
-			case rowGroup:
-				s.ToggleGroup(r.key)
-			case rowItem:
-				// Click toggles children AND selects the node (ui.md §4.2).
-				s.expandedNodes[r.key] = !s.expandedNodes[r.key]
-				if p.OnSelect != nil {
-					p.OnSelect(r.node)
+				switch r.kind {
+				case rowGroup:
+					s.ToggleGroup(r.key)
+				case rowItem:
+					// Click toggles children AND selects the node (ui.md §4.2).
+					s.expandedNodes[r.key] = !s.expandedNodes[r.key]
+					if p.OnSelect != nil {
+						p.OnSelect(r.node)
+					}
 				}
-			}
 			}
 		}
 	}

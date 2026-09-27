@@ -8,7 +8,6 @@ import (
 	"image/color"
 	"strconv"
 
-	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -26,11 +25,14 @@ type shellWidgets struct {
 	btnOpen    widget.Clickable
 	btnExport  widget.Clickable
 	btnRefresh widget.Clickable
-	copyTag    struct{}
 }
 
+// toolbarButtons is the toolbar's activation order for the keyboard cursor
+// (ui.md §7). Must stay in sync with the button layout in layoutToolbar.
+var toolbarButtons = []string{"open", "export", "refresh"}
+
 func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
-	a.handleShortcuts(gtx)
+	a.handleKeys(gtx)
 	snap := a.state.Snapshot()
 	if snap.View == viewConnect || !snap.Connected {
 		return a.layoutConnectScreen(gtx)
@@ -44,19 +46,307 @@ func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// handleShortcuts processes window-level copy keys (G4); ui.md §7 map.
-func (a *App) handleShortcuts(gtx layout.Context) {
-	event.Op(gtx.Ops, &a.w.copyTag)
+// handleKeys processes the window-level keyboard map (ui.md §7). Every
+// zone-scoped binding is gated on the active focus zone, so grid keys never
+// fire while the filter editor holds focus, and Gio's own Tab traversal is
+// deliberately superseded: the platform walks every registered event.Op tag
+// (app/window.go:685), which here would mean every visible grid row.
+func (a *App) handleKeys(gtx layout.Context) {
+	// Clicking the filter editor gives it Gio focus directly, bypassing the Tab
+	// ring. Syncing here keeps the zone and the real focus in agreement, so grid
+	// arrow keys are never typed into the fragment box.
+	if gtx.Focused(a.filterRow.EditorTag()) {
+		a.zone = zoneFilter
+	}
+	a.handleGlobalKeys(gtx)
+	if snap := a.state.Snapshot(); snap.View == viewConnect || !snap.Connected {
+		return // shell zones do not exist on the connect screen
+	}
+	switch a.zone {
+	case zoneToolbar:
+		a.handleToolbarKeys(gtx)
+	case zoneSidebar:
+		a.handleSidebarKeys(gtx)
+	case zoneGrid:
+		a.handleGridKeys(gtx)
+	}
+}
+
+// handleGlobalKeys handles the bindings that work in any zone. Ctrl+E and
+// F5/Ctrl+R are here rather than in the grid zone because ui.md §7 does not
+// scope them to the grid, and exporting or refreshing from the sidebar is
+// what a user reaching for those keys expects.
+func (a *App) handleGlobalKeys(gtx layout.Context) {
+	snap := a.state.Snapshot()
+	dataReady := snap.Connected && snap.HasSel
+
+	// Tab name must be explicit: Gio only matches side-effect keys such as Tab
+	// through a filter that names them (io/key/key.go:30).
+	if a.pressed(gtx, key.Filter{Name: key.NameTab}) {
+		a.cycleZone(gtx, false)
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameTab, Optional: key.ModShift}) {
+		a.cycleZone(gtx, true)
+	}
+	if a.pressed(gtx, key.Filter{Name: "O", Required: key.ModShortcut}) {
+		a.state.SetView(viewConnect)
+		a.win.Invalidate()
+	}
+	if a.pressed(gtx, key.Filter{Name: "F", Required: key.ModShortcut}) {
+		a.setZone(gtx, zoneFilter)
+	}
+	if a.pressed(gtx, key.Filter{Name: "E", Required: key.ModShortcut}) && dataReady {
+		a.exportCSV()
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameF5}) ||
+		a.pressed(gtx, key.Filter{Name: "R", Required: key.ModShortcut, Optional: key.ModShift}) {
+		a.refreshCurrent()
+	}
+}
+
+// cycleZone moves the Tab ring one step and syncs real Gio focus, which only
+// the filter editor needs — elsewhere the shell handles keys directly.
+func (a *App) cycleZone(gtx layout.Context, back bool) {
+	a.setZone(gtx, nextZone(a.zone, back))
+}
+
+// setZone applies a zone change: the filter editor gains Gio focus on entry so
+// it receives text, and loses it on exit so arrow keys reach the grid instead
+// of being typed into the fragment box.
+func (a *App) setZone(gtx layout.Context, z focusZone) {
+	a.zone = z
+	if z == zoneFilter {
+		gtx.Execute(key.FocusCmd{Tag: a.filterRow.EditorTag()})
+	} else {
+		gtx.Execute(key.FocusCmd{Tag: nil})
+	}
+	a.win.Invalidate()
+}
+
+// pressed drains a key filter and reports whether a key press (not release)
+// matched. Draining in a loop matters: two filters can both match one event,
+// and Gio delivers to every match.
+func (a *App) pressed(gtx layout.Context, f key.Filter) bool {
+	hit := false
 	for {
-		ev, ok := gtx.Event(key.Filter{Focus: &a.w.copyTag, Name: "C", Required: key.ModShortcut})
+		ev, ok := gtx.Event(f)
 		if !ok {
 			break
 		}
-		if _, isKey := ev.(key.Event); !isKey {
-			continue
+		if e, isKey := ev.(key.Event); isKey && e.State == key.Press {
+			hit = true
 		}
-		a.copySelectedRow(gtx)
 	}
+	return hit
+}
+
+// handleToolbarKeys drives the toolbar button cursor (ui.md §7 amendment).
+func (a *App) handleToolbarKeys(gtx layout.Context) {
+	snap := a.state.Snapshot()
+	dataReady := snap.Connected && snap.HasSel
+	// Disabled buttons (Export/Refresh before any data) are skipped so Enter
+	// cannot fire a no-op that looks broken.
+	enabled := map[int]bool{0: true, 1: dataReady, 2: dataReady}
+
+	if a.pressed(gtx, key.Filter{Name: key.NameDownArrow}) ||
+		a.pressed(gtx, key.Filter{Name: key.NameRightArrow}) {
+		a.moveToolbarCursor(1, enabled)
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameUpArrow}) ||
+		a.pressed(gtx, key.Filter{Name: key.NameLeftArrow}) {
+		a.moveToolbarCursor(-1, enabled)
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameReturn}) ||
+		a.pressed(gtx, key.Filter{Name: key.NameEnter}) {
+		switch a.toolbarIdx {
+		case 0:
+			a.state.SetView(viewConnect)
+		case 1:
+			if dataReady {
+				a.exportCSV()
+			}
+		case 2:
+			a.refreshCurrent()
+		}
+		a.win.Invalidate()
+	}
+}
+
+func (a *App) moveToolbarCursor(delta int, enabled map[int]bool) {
+	next := a.toolbarIdx
+	for range toolbarButtons {
+		next = clampInt(next+delta, 0, len(toolbarButtons)-1)
+		if enabled[next] {
+			break
+		}
+		// Reached an end without finding an enabled button: stay put rather
+		// than parking the cursor on something Enter cannot activate.
+		if (delta > 0 && next == len(toolbarButtons)-1) ||
+			(delta < 0 && next == 0) {
+			return
+		}
+	}
+	a.toolbarIdx = next
+	a.win.Invalidate()
+}
+
+// handleSidebarKeys drives the sidebar row cursor (ui.md §7 amendment).
+func (a *App) handleSidebarKeys(gtx layout.Context) {
+	props := a.sidebarProps()
+	if a.pressed(gtx, key.Filter{Name: key.NameDownArrow}) {
+		a.stepSidebar(1, props)
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameUpArrow}) {
+		a.stepSidebar(-1, props)
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameHome}) {
+		a.sidebarKey = a.sidebar.CursorStep(props, a.sidebarKey, -len(props.Nodes)-1)
+		a.win.Invalidate()
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameEnd}) {
+		a.sidebarKey = a.sidebar.CursorStep(props, a.sidebarKey, len(props.Nodes)+1)
+		a.win.Invalidate()
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameRightArrow}) {
+		a.sidebar.CursorToggle(props, a.sidebarKey)
+		a.win.Invalidate()
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameLeftArrow}) {
+		a.sidebar.CursorToggle(props, a.sidebarKey)
+		a.win.Invalidate()
+	}
+	if a.pressed(gtx, key.Filter{Name: key.NameReturn}) ||
+		a.pressed(gtx, key.Filter{Name: key.NameEnter}) {
+		if n, ok := a.sidebar.CursorActivate(props, a.sidebarKey); ok {
+			a.selectNode(n)
+		}
+	}
+}
+
+// stepSidebar moves the sidebar cursor, seeding it onto the first row when
+// nothing is under it yet.
+func (a *App) stepSidebar(delta int, props ui.SidebarProps) {
+	if a.sidebarKey == "" {
+		a.sidebarKey = a.sidebar.CursorStep(props, "", 0)
+		a.win.Invalidate()
+		return
+	}
+	if next := a.sidebar.CursorStep(props, a.sidebarKey, delta); next != "" {
+		a.sidebarKey = next
+		a.win.Invalidate()
+	}
+}
+
+// handleGridKeys drives row and cell cursors plus the grid-scoped copy
+// shortcuts (ui.md §7). Keys that ui.md leaves unscoped (export, refresh,
+// connect, filter focus) are handled globally instead. The filter zone has no
+// bindings of its own: Esc deliberately stays with the filter row, which
+// reverts a pending edit and clears the filter (ui.md §4.5). Giving Esc a
+// second meaning would fire both, since Gio delivers an event to every
+// matching filter.
+func (a *App) handleGridKeys(gtx layout.Context) {
+	snap := a.state.Snapshot()
+	rows := len(snap.Rows)
+	cols := len(snap.SelNode.Columns)
+
+	switch {
+	case a.pressed(gtx, key.Filter{Name: key.NameDownArrow}):
+		a.setSelRow(clampRow(snap.SelRow, 1, rows))
+	case a.pressed(gtx, key.Filter{Name: key.NameUpArrow}):
+		a.setSelRow(clampRow(snap.SelRow, -1, rows))
+	case a.pressed(gtx, key.Filter{Name: key.NamePageDown}):
+		a.grid.ScrollRows(a.grid.VisibleRows())
+	case a.pressed(gtx, key.Filter{Name: key.NamePageUp}):
+		a.grid.ScrollRows(-a.grid.VisibleRows())
+	case a.pressed(gtx, key.Filter{Name: key.NameHome}):
+		a.setSelRow(0)
+	case a.pressed(gtx, key.Filter{Name: key.NameEnd}):
+		a.setSelRow(rows - 1)
+	case a.pressed(gtx, key.Filter{Name: key.NameRightArrow}):
+		a.setCellCol(clampCol(a.cellCol, 1, cols))
+	case a.pressed(gtx, key.Filter{Name: key.NameLeftArrow}):
+		a.setCellCol(clampCol(a.cellCol, -1, cols))
+	case a.pressed(gtx, key.Filter{Name: key.NameReturn}),
+		a.pressed(gtx, key.Filter{Name: key.NameEnter}):
+		if snap.SelRow >= 0 {
+			a.state.ToggleDetail()
+			a.win.Invalidate()
+		}
+	case a.pressed(gtx, key.Filter{Name: "C", Required: key.ModShortcut, Optional: key.ModShift}):
+		a.copySelectedRow(gtx) // Shift+Ctrl+C: whole row as TSV
+	case a.pressed(gtx, key.Filter{Name: "C", Required: key.ModShortcut}):
+		a.copySelectedCell(gtx) // Ctrl+C: the cell under the cursor
+	}
+}
+
+// setSelRow moves the row selection and scrolls it into view. A no-op when the
+// index does not change, so holding an arrow key does not repaint forever.
+func (a *App) setSelRow(i int) {
+	snap := a.state.Snapshot()
+	if i == snap.SelRow {
+		return
+	}
+	a.state.SetSelRow(i)
+	// Scoping the detail pane to the new row keeps Enter honest after a move.
+	if a.state.Snapshot().ShowDetail {
+		a.state.ToggleDetail()
+	}
+	a.grid.EnsureRowVisible(i)
+	a.win.Invalidate()
+}
+
+// setCellCol moves the cell cursor. A no-op when the column does not change,
+// so holding an arrow key does not repaint forever. Scroll-follow is P4-C2,
+// which adds the horizontal scroller this cursor needs to stay visible.
+func (a *App) setCellCol(i int) {
+	if i == a.cellCol {
+		return
+	}
+	a.cellCol = i
+	a.win.Invalidate()
+}
+
+// refreshCurrent re-issues the active stream, keeping sort and filter. The
+// keyboard and toolbar paths share it so F5, Ctrl+R and the button cannot
+// drift apart.
+func (a *App) refreshCurrent() {
+	snap := a.state.Snapshot()
+	if !snap.Connected || !snap.HasSel {
+		return
+	}
+	a.cache.InvalidateConn(snap.ConnID)
+	gen := a.state.Refresh()
+	a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
+}
+
+// copySelectedCell copies the single cell under the row/cell cursor (ui.md §7:
+// Ctrl+C copies the selected cell). With no cell cursor it falls back to the
+// first column rather than refusing to copy anything.
+func (a *App) copySelectedCell(gtx layout.Context) {
+	snap := a.state.Snapshot()
+	if snap.SelRow < 0 || snap.SelRow >= len(snap.Rows) {
+		return
+	}
+	row := snap.Rows[snap.SelRow]
+	if len(row) == 0 {
+		return
+	}
+	col := a.cellCol
+	if col < 0 || col >= len(row) {
+		col = 0
+	}
+	CopyText(gtx, string(row[col]))
+}
+
+// clampInt is the shared [0, max] clamp used by the toolbar cursor.
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 func (a *App) copySelectedRow(gtx layout.Context) {
@@ -105,10 +395,8 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		if !dataReady {
 			continue // nothing loaded yet — Refresh is a no-op, not an error
 		}
-		a.cache.InvalidateConn(snap.ConnID)
-		gen := a.state.Refresh()
+		a.refreshCurrent()
 		snap = a.state.Snapshot()
-		a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
 	}
 	for a.w.btnExport.Clicked(gtx) {
 		if !dataReady {
@@ -117,7 +405,7 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		a.exportCSV()
 	}
 
-	btn := func(c *widget.Clickable, label string, enabled bool) layout.Widget {
+	btn := func(c *widget.Clickable, label string, enabled, focused bool) layout.Widget {
 		return func(gtx layout.Context) layout.Dimensions {
 			h := gtx.Dp(unit.Dp(28))
 			gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
@@ -139,6 +427,11 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 				stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 				fillRect(gtx, bg)
 				stack.Pop()
+				// Keyboard cursor ring (ui.md §2), drawn outside the fill
+				// clip so it reads as a full 1px outline.
+				if focused {
+					ui.FocusRingRRect(gtx, gtx.Constraints.Max.X, h, gtx.Dp(theme.Radius), theme.Accent)
+				}
 				return ui.CenteredLabel(gtx, a.th, label, h, fg)
 			})
 			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
@@ -148,21 +441,22 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	// bar; the slot returns its full size so nothing downstream shifts.
 	btnH := gtx.Dp(unit.Dp(28))
 	rowY := (h - btnH) / 2
+	focusedBtn := func(i int) bool { return a.zone == zoneToolbar && a.toolbarIdx == i }
 	row := op.Offset(image.Pt(gtx.Dp(theme.Sp12), rowY)).Push(gtx.Ops)
 	layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(90))
-			return btn(&a.w.btnOpen, "Open…", true)(gtx)
+			return btn(&a.w.btnOpen, "Open…", true, focusedBtn(0))(gtx)
 		}),
 		layout.Rigid(gap(theme.Sp8)),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(120))
-			return btn(&a.w.btnExport, "Export CSV", dataReady)(gtx)
+			return btn(&a.w.btnExport, "Export CSV", dataReady, focusedBtn(1))(gtx)
 		}),
 		layout.Rigid(gap(theme.Sp8)),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(100))
-			return btn(&a.w.btnRefresh, "Refresh", dataReady)(gtx)
+			return btn(&a.w.btnRefresh, "Refresh", dataReady, focusedBtn(2))(gtx)
 		}),
 	)
 	row.Pop()
@@ -185,6 +479,31 @@ func (a *App) layoutBody(gtx layout.Context) layout.Dimensions {
 	)
 }
 
+// sidebarProps builds the sidebar's per-frame props. Shared by the renderer
+// and the keyboard cursor so both see the same tree — the cursor walks the
+// exact row order that was painted.
+func (a *App) sidebarProps() ui.SidebarProps {
+	snap := a.state.Snapshot()
+	return ui.SidebarProps{
+		Nodes:    snap.Nodes,
+		Selected: selOrEmpty(snap),
+		Focused:  a.sidebarKey,
+		OnSelect: a.selectNode,
+		OnExpand: func(n db.Node) []db.Column { return n.Columns },
+	}
+}
+
+// selectNode makes a node the active table and loads it into the grid. The one
+// path for both a sidebar click and a keyboard Enter, so the two cannot drift.
+func (a *App) selectNode(n db.Node) {
+	gen := a.state.Select(n)
+	a.cellCol = -1 // column sets differ per table; the cell cursor resets
+	a.sidebarKey = nodeKey(n)
+	snap := a.state.Snapshot()
+	a.loadPages(n, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
+	a.SetTitle(nodeKey(n))
+}
+
 func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 	w := gtx.Metric.Dp(theme.SidebarW)
 	gtx.Constraints = layout.Exact(image.Pt(w, gtx.Constraints.Max.Y))
@@ -197,18 +516,7 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 	hr.Pop()
 	line.Pop()
 
-	snap := a.state.Snapshot()
-	return a.sidebar.Layout(gtx, a.th, ui.SidebarProps{
-		Nodes:    snap.Nodes,
-		Selected: selOrEmpty(snap),
-		OnSelect: func(n db.Node) {
-			gen := a.state.Select(n)
-			snap := a.state.Snapshot()
-			a.loadPages(n, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
-			a.SetTitle(nodeKey(n))
-		},
-		OnExpand: func(n db.Node) []db.Column { return n.Columns },
-	})
+	return a.sidebar.Layout(gtx, a.th, a.sidebarProps())
 }
 
 func (a *App) layoutMain(gtx layout.Context) layout.Dimensions {
@@ -254,12 +562,19 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 		SortCol:  snap.SortCol,
 		SortDir:  snap.SortDir,
 		Selected: snap.SelRow,
+		Col:      a.cellCol,
+		Focused:  a.zone == zoneGrid,
+		TableKey: snap.SelKey,
 		OnSort: func(col string, dir db.SortDir) {
 			gen := a.state.SetSort(col, dir)
 			a.restartStreamGen(gen)
 		},
 		OnSelect: func(i int) {
 			a.state.SetSelRow(i)
+			// Clicking the grid hands keyboard control back from the filter
+			// editor, which only a click could take.
+			a.zone = zoneGrid
+			gtx.Execute(key.FocusCmd{Tag: nil})
 			a.win.Invalidate()
 		},
 	})
@@ -275,6 +590,7 @@ func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		return a.filterRow.LayoutWithSep(gtx, a.th, ui.FilterRowProps{
 			Invalid: a.filterRow.Invalid,
+			Focused: a.zone == zoneFilter,
 		}, func(fragment string) {
 			gen, err := a.state.SetFilter(fragment, db.ValidateFilterFor)
 			if err != nil {

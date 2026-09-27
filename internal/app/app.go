@@ -36,6 +36,13 @@ type App struct {
 	w     shellWidgets
 	state State
 
+	// Keyboard navigation state (ui.md §7). The app owns the cursors; the
+	// widgets render them from props. zone is the Tab ring position.
+	zone       focusZone
+	toolbarIdx int
+	sidebarKey string
+	cellCol    int
+
 	actions chan func()
 
 	recents *Recents

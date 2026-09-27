@@ -26,8 +26,10 @@ import (
 const filterPlaceholder = "WHERE fragment — e.g. price > 10 AND name LIKE 'a%'"
 
 // FilterRowProps carries per-frame state from the shell.
+// Focused added 2026-09-27 for the P4-C1 keyboard map (plans.md §6).
 type FilterRowProps struct {
 	Invalid bool // last applied fragment was rejected → Error border
+	Focused bool // filter zone holds focus → Accent ring (ui.md §2)
 }
 
 // FilterRow holds the editor and interaction state.
@@ -62,6 +64,11 @@ func (f *FilterRow) Text() string { return f.editor.Text() }
 // SetText overwrites the editor contents (e.g. Ctrl+F prefill).
 func (f *FilterRow) SetText(s string) { f.editor.SetText(s) }
 
+// EditorTag is the focus tag for the fragment editor. The shell hands it to
+// Gio via key.FocusCmd when the filter zone takes focus, and clears focus with
+// a nil tag when it leaves, so grid arrow keys are not swallowed as text input.
+func (f *FilterRow) EditorTag() event.Tag { return &f.editor }
+
 func (f *FilterRow) Layout(gtx layout.Context, mt *material.Theme, p FilterRowProps, onFilter func(fragment string)) layout.Dimensions {
 	h := gtx.Dp(theme.SidebarItemH)
 	rowW := gtx.Constraints.Max.X
@@ -70,6 +77,12 @@ func (f *FilterRow) Layout(gtx layout.Context, mt *material.Theme, p FilterRowPr
 	border := theme.Border
 	if p.Invalid || f.Invalid {
 		border = theme.Error // invalid fragment ⇒ Error border (ui.md §4.5)
+	}
+	if p.Focused {
+		// Focus outranks the invalid signal for the outline colour; the
+		// rejection reason is already in the statusbar (ui.md §4.5) and the
+		// field keeps its text, so losing the red here costs no information.
+		border = theme.Accent
 	}
 
 	stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(rowW, h)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
