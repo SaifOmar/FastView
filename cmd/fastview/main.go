@@ -10,7 +10,10 @@ import (
 	gioapp "gioui.org/app"
 )
 
-const version = "0.1.0"
+// version is stamped at build time via -ldflags "-X main.version=…". It must
+// be a var, not a const: the linker silently ignores -X for constants, leaving
+// a build that reports a stale version with no error.
+var version = "0.1.0"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--version" {

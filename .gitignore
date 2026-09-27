@@ -1,2 +1,6 @@
 .docs/
 bin/
+
+# Intermediate Windows resource file; the compiled .syso next to it is
+# committed, this one is not.
+cmd/fastview/fastview.res

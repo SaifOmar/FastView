@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=FastView
+GenericName=Database Viewer
+Comment=A toy database viewer for SQLite and Postgres
+Exec=fastview %f
+TryExec=fastview
+Icon=dev.fastview.FastView
+Terminal=false
+Categories=Development;Database;
+Keywords=sql;sqlite;postgres;database;viewer;query;
+StartupNotify=true
+StartupWMClass=dev.fastview.FastView
+MimeType=application/vnd.sqlite3;application/x-sqlite3;
