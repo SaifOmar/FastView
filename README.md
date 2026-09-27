@@ -85,12 +85,13 @@ never type into the filter box.
 | sidebar `↑` `↓` | move the row cursor |
 | sidebar `Home` `End` | first / last row |
 | sidebar `←` `→` | collapse / expand a group |
-| grid `↑` `↓` | move the row selection (scroll follows) |
-| grid `←` `→` | move the cell cursor (scroll follows) |
+| grid `↑` `↓` | move the row selection (click a row instead) |
 | `PgUp` `PgDn` | page the viewport |
 | grid `Home` `End` | first / last loaded row |
-| `F2` | edit the focused cell, prefilled (double-click replaces instead) |
-| `Enter` | open the row inspector |
+| grid `←` `→` | move the cell cursor (click a cell instead) |
+| `F2` | focus the field on the selected cell |
+| `Enter` | save the field, or open the row inspector when not editing |
+| `Esc` | revert the field |
 | `Ctrl+C` | copy the focused cell |
 | `Shift+Ctrl+C` | copy the selected row as TSV |
 | `Ctrl+E` | export the current view to CSV |
@@ -110,18 +111,21 @@ delete-row binding is not reached.
 
 Everything is reachable with the mouse:
 
-- **Double-click a cell** to edit it. Single click selects, as usual.
+- **Click a cell** to select its row and column. The column highlights down its
+  whole height, and the field at the bottom loads the cell's value.
+- **Double-click a cell** to select and start typing straight into the field.
+- **The field at the bottom of the grid** shows the selected cell, with
+  **Save**, **Revert** and **Delete** for the selected row. Save and Revert are
+  greyed until you change something, so a no-op save cannot happen by accident.
 - **Right-click a cell** for a menu: edit cell, copy cell, copy row, row info,
-  insert row below, delete row.
+  insert row, delete row. Clicking away dismisses it.
 - **Toolbar buttons** — *Row info*, *Insert row*, *Delete row* — sit at the
-  right end of the toolbar. They grey out when the table cannot be written, and
-  clicking a greyed one tells you why.
+  right end. They grey out when the table cannot be written, and clicking a
+  greyed one tells you why.
 
-While a cell is being edited: `Enter` commits and moves down, `Tab` commits and
-moves right, `Shift+Tab` commits and moves left, `Esc` cancels. Type `NULL` in a
-nullable column to store SQL NULL, the way the `sqlite3` and DBeaver editors do.
-Every other value is stored as you typed it; the column's own affinity applies
-the conversion.
+Type `NULL` in a nullable column to store SQL NULL, the way the `sqlite3` and
+DBeaver editors do. Every other value is stored as you typed it; the column's own
+affinity applies the conversion. `Enter` saves, `Esc` reverts.
 
 Deleting a row cannot be undone, so it always asks first.
 
