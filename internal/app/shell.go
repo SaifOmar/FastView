@@ -200,12 +200,10 @@ func (a *App) handleSidebarKeys(gtx layout.Context) {
 		a.stepSidebar(-1, props)
 	}
 	if a.pressed(gtx, key.Filter{Name: key.NameHome}) {
-		a.sidebarKey = a.sidebar.CursorStep(props, a.sidebarKey, -len(props.Nodes)-1)
-		a.win.Invalidate()
+		a.setSidebarKey(a.sidebar.CursorEdge(props, false))
 	}
 	if a.pressed(gtx, key.Filter{Name: key.NameEnd}) {
-		a.sidebarKey = a.sidebar.CursorStep(props, a.sidebarKey, len(props.Nodes)+1)
-		a.win.Invalidate()
+		a.setSidebarKey(a.sidebar.CursorEdge(props, true))
 	}
 	if a.pressed(gtx, key.Filter{Name: key.NameRightArrow}) {
 		a.sidebar.CursorToggle(props, a.sidebarKey)
@@ -223,18 +221,24 @@ func (a *App) handleSidebarKeys(gtx layout.Context) {
 	}
 }
 
+// setSidebarKey moves the keyboard cursor to an explicit row, as Home/End do.
+// An empty key means the tree has no rows to point at, so the cursor stays put.
+func (a *App) setSidebarKey(key string) {
+	if key == "" || key == a.sidebarKey {
+		return
+	}
+	a.sidebarKey = key
+	a.win.Invalidate()
+}
+
 // stepSidebar moves the sidebar cursor, seeding it onto the first row when
 // nothing is under it yet.
 func (a *App) stepSidebar(delta int, props ui.SidebarProps) {
 	if a.sidebarKey == "" {
-		a.sidebarKey = a.sidebar.CursorStep(props, "", 0)
-		a.win.Invalidate()
+		a.setSidebarKey(a.sidebar.CursorEdge(props, false))
 		return
 	}
-	if next := a.sidebar.CursorStep(props, a.sidebarKey, delta); next != "" {
-		a.sidebarKey = next
-		a.win.Invalidate()
-	}
+	a.setSidebarKey(a.sidebar.CursorStep(props, a.sidebarKey, delta))
 }
 
 // handleGridKeys drives row and cell cursors plus the grid-scoped copy

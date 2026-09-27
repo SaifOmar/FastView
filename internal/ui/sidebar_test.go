@@ -165,8 +165,11 @@ func TestCursorStep(t *testing.T) {
 	props := SidebarProps{Nodes: nodes}
 
 	first := s.CursorStep(props, "", 0)
-	if first != "Tables" {
-		t.Fatalf("seeding the cursor on an empty key = %q, want %q", first, "Tables")
+	if first != "" {
+		t.Errorf("stepping from an empty key = %q, want no move (the cursor is seeded by CursorEdge)", first)
+	}
+	if got := s.CursorEdge(props, false); got != "Tables" {
+		t.Fatalf("seeding the cursor on an empty key = %q, want %q", got, "Tables")
 	}
 
 	tests := []struct {
@@ -202,7 +205,7 @@ func TestCursorStepRoundTrip(t *testing.T) {
 	s := NewSidebar()
 	props := SidebarProps{Nodes: sampleNodes()}
 	all := rowKeys(s.flatten(props))
-	cur := ""
+	cur := s.CursorEdge(props, false)
 	for i := 0; i < len(all)+5; i++ {
 		next := s.CursorStep(props, cur, 1)
 		if next == "" {
@@ -284,5 +287,37 @@ func TestCursorToggle(t *testing.T) {
 	s.CursorToggle(props, "ghost")
 	if len(s.flatten(props)) == 0 {
 		t.Error("the tree collapsed unexpectedly")
+	}
+}
+
+func TestCursorEdge(t *testing.T) {
+	s := NewSidebar()
+	props := SidebarProps{Nodes: sampleNodes()}
+
+	all := rowKeys(s.flatten(props))
+	if got := s.CursorEdge(props, false); got != all[0] {
+		t.Errorf("CursorEdge(first) = %q, want %q", got, all[0])
+	}
+	if got := s.CursorEdge(props, true); got != all[len(all)-1] {
+		t.Errorf("CursorEdge(last) = %q, want %q", got, all[len(all)-1])
+	}
+
+	// Collapsing everything must not leave End pointing at a hidden row.
+	s.ToggleGroup("Tables")
+	s.ToggleGroup("Views")
+	s.ToggleGroup("Indexes")
+	visible := rowKeys(s.flatten(props))
+	if got := s.CursorEdge(props, true); got != visible[len(visible)-1] {
+		t.Errorf("End after collapsing every group = %q, want %q", got, visible[len(visible)-1])
+	}
+
+	// With no catalog nodes the tree still paints its three group headers, so
+	// the cursor has somewhere to land. Activating those is a no-op, which
+	// TestCursorActivate covers.
+	if got := s.CursorEdge(SidebarProps{}, false); got != "Tables" {
+		t.Errorf("CursorEdge(first) on a node-less catalog = %q, want the first group", got)
+	}
+	if got := s.CursorEdge(SidebarProps{}, true); got != "Indexes" {
+		t.Errorf("CursorEdge(last) on a node-less catalog = %q, want the last group", got)
 	}
 }

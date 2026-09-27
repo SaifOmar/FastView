@@ -184,28 +184,45 @@ func (s *Sidebar) ExpandNode(key string, expand bool) {
 // CursorStep returns the key delta rows away from key in the current flattened
 // order, or "" when the move runs off either end. The app owns the cursor (it
 // owns SelRow too); the tree owns the ordering, so the two halves meet here.
-// A delta of 0 seeds the cursor onto the first row, which is how the sidebar
-// takes focus with nothing selected yet.
 func (s *Sidebar) CursorStep(p SidebarProps, key string, delta int) string {
 	rows := s.flatten(p)
-	idx := 0
-	if key != "" {
-		idx = -1
-		for i, r := range rows {
-			if r.key == key {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			return "" // cursor row vanished (table closed, group collapsed)
-		}
+	idx, ok := s.rowIndex(rows, key)
+	if !ok {
+		return ""
 	}
 	next := idx + delta
 	if next < 0 || next >= len(rows) {
 		return ""
 	}
 	return rows[next].key
+}
+
+// CursorEdge returns the first or last row key of the flattened tree, seeding
+// from an empty key. Used by Home/End, which must land exactly on the end row
+// rather than guessing a delta large enough to overshoot it.
+func (s *Sidebar) CursorEdge(p SidebarProps, last bool) string {
+	rows := s.flatten(p)
+	if len(rows) == 0 {
+		return ""
+	}
+	if last {
+		return rows[len(rows)-1].key
+	}
+	return rows[0].key
+}
+
+// rowIndex locates a key in the flattened rows. An empty key is not in the
+// tree, so it reports false rather than pretending to be row zero.
+func (s *Sidebar) rowIndex(rows []sidebarRow, key string) (int, bool) {
+	if key == "" {
+		return 0, false
+	}
+	for i, r := range rows {
+		if r.key == key {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // CursorActivate reports the node under key when it is a table or view, so the
