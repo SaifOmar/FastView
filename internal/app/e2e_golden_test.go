@@ -83,3 +83,24 @@ func TestGoldenColumnHighlight(t *testing.T) {
 	p.warm()
 	p.assertGolden("column-highlight")
 }
+
+// TestGoldenStatusMessage pins a frame with a status-bar message in it. The
+// message slot was painting at zero alpha for every message the app reports, and
+// no other golden or assertion could see that: the string was in the struct while
+// the screen showed nothing. The message's opacity comes from the frame clock, so
+// pinning it also pins that clock.
+func TestGoldenStatusMessage(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.clickAt(gridColX(0), gridRowY(0))
+	p.releaseFieldToGrid()
+	p.warm()
+
+	p.clickToolbarButton("Insert row")
+	p.pump("the refusal", func() bool {
+		return p.app.statusbar.Message() != "" && !p.app.editBusy
+	}, 200)
+	if n := p.statusMessagePainted(); n == 0 {
+		t.Fatal("the message reached the struct but nothing was painted, so the golden would pin an empty slot")
+	}
+	p.assertGolden("status-message")
+}

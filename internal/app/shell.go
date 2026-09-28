@@ -38,6 +38,14 @@ type shellWidgets struct {
 var toolbarButtons = []string{"open", "export", "refresh", "info", "insert", "delete"}
 
 func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
+	// The app's clock. Everything time-driven outside a layout — a status message
+	// posted from a worker, an export filename — reads this, so the whole app
+	// runs on the frame clock. It has to be set here: without it a.ShowMessage
+	// stamps the zero time, messageAlpha sees a ~2000-year-old message, returns
+	// 0, and the status bar silently paints nothing at all. Every refusal the app
+	// reports — "name is NOT NULL", "select a row first", a filter rejection —
+	// was invisible because of that one missing assignment.
+	a.now = gtx.Now
 	// Mouse gestures are applied at the top of the frame, before anything reads
 	// input. They used to be applied just after the grid's layout, and that made
 	// the field unfocusable: a key.FocusCmd issued mid-frame is overtaken by the

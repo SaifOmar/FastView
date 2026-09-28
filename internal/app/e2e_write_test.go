@@ -166,26 +166,27 @@ func TestInsertAddsARowAndLetsYouTypeIntoIt(t *testing.T) {
 // invent a value for a NOT NULL column, so an insert into such a table has to
 // fail — but it has to say which column blocks it, and it must not leave a
 // half-made row behind. A silent no-op here is the bug this pins down.
+//
+// It also pins that the refusal is *visible*: the message has to reach the screen,
+// not just the struct, and it has to name the column rather than just say
+// "failed". The visibility half is not pedantry — the status bar was painting at
+// zero alpha for every message the app reports, and a test on the string alone
+// could not tell.
 func TestInsertIntoATableThatRefusesItSaysWhy(t *testing.T) {
 	p := newProbeWithFake(t, probeW, probeH)
 	p.clickSidebarRow("users")
 	p.pump("users to load", func() bool { return p.snap().SelKey == "users" }, 200)
 	before := len(p.snap().Rows)
 
-	p.clickToolbarButton("Insert row")
-	// Wait for the settled message, not the "insert…" busy indicator that is
-	// posted the moment the write starts.
-	p.pump("the insert to be refused", func() bool {
-		m := p.app.statusbar.Message()
-		return m != "" && m != "insert…"
-	}, 400)
+	msg := p.assertMessageVisible("a refused insert", func() {
+		p.clickToolbarButton("Insert row")
+	})
 
 	if got := len(p.snap().Rows); got != before {
 		t.Errorf("a refused insert still changed the row count to %d, want %d", got, before)
 	}
-	msg := p.app.statusbar.Message()
-	if msg == "" {
-		t.Fatal("the refused insert reported nothing — the user cannot tell what to fix")
+	if strings.Contains(msg, "insert…") {
+		t.Errorf("the reported message is still the busy indicator %q, not the refusal", msg)
 	}
 	// The message has to name the column, not just say "failed".
 	if !contains(msg, "name") {

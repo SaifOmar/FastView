@@ -768,3 +768,51 @@ func (p *probe) gridContains(s string) bool {
 	}
 	return false
 }
+
+// statusCentre is the status bar's centre slot in window coordinates: the region
+// between the connection pill and the right-hand timing. The message is the only
+// thing that ever draws there, so "is anything in it" answers "can the user read
+// the message" — which is not the same question as "is the string in the struct".
+func statusCentre() image.Rectangle {
+	return image.Rect(200, probeH-26, 600, probeH-2)
+}
+
+// statusMessagePainted is how many pixels the status bar's centre slot has. Zero
+// means the message is invisible to the user no matter what Message() says.
+func (p *probe) statusMessagePainted() int { return p.litCount(statusCentre()) }
+
+// assertMessageVisible requires that `trigger` produces a message the user can
+// actually see, not merely one that reached the struct.
+//
+// This distinction is not pedantic. A status bar whose message never fades in
+// still returns the right string from Message(), so an assertion on the string
+// passes while the screen shows nothing — which is exactly what happened here
+// for every refusal the app reports.
+func (p *probe) assertMessageVisible(what string, trigger func()) string {
+	p.t.Helper()
+	// The slot must start empty, or a leftover message would make this vacuous.
+	p.app.statusbar.ClearMessage()
+	p.frame()
+	if n := p.statusMessagePainted(); n != 0 {
+		p.t.Fatalf("%s: the status bar's centre slot already has %d pixels painted before %s, so the check would prove nothing", what, n, what)
+	}
+
+	trigger()
+	// Wait for a settled message, not the "<verb>…" busy indicator that is posted
+	// the moment a write starts. editBusy is the app's own "a write is in flight"
+	// flag, so requiring it to clear is what makes this wait for the outcome
+	// rather than the intent. For triggers that are not writes it is already
+	// false and the condition reduces to "something was reported".
+	p.pump(what+" to be reported", func() bool {
+		return p.app.statusbar.Message() != "" && !p.app.editBusy
+	}, 200)
+
+	msg := p.app.statusbar.Message()
+	if msg == "" {
+		p.t.Fatalf("%s: nothing was reported at all", what)
+	}
+	if n := p.statusMessagePainted(); n == 0 {
+		p.t.Fatalf("%s: the message %q is in the struct but nothing is painted — the user cannot see it", what, msg)
+	}
+	return msg
+}
