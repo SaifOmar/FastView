@@ -59,14 +59,22 @@ func OverlayTopRight(gtx layout.Context, main func(layout.Context) layout.Dimens
 type ErrorPanel struct {
 	retry widget.Clickable
 
-	msg     string
-	onRetry func()
+	msg          string
+	onRetry      func()
+	retryHovered bool // test-only: pointer is over the Retry button
 }
 
 func NewErrorPanel() *ErrorPanel { return &ErrorPanel{} }
 
 // Update sets message and callback; call each frame or on state change.
+// RetryHovered reports whether the pointer is over the Retry button. Exported
+// for the headless end-to-end tests, which click it by name for the same reason
+// the editor bar and dialog report their hovered button: the card is laid out
+// from tokens, so a hardcoded pixel would break on any spacing change.
+func (e *ErrorPanel) RetryHovered() bool { return e.retryHovered }
+
 func (e *ErrorPanel) Update(msg string, onRetry func()) {
+	e.retryHovered = false
 	e.msg, e.onRetry = msg, onRetry
 }
 
@@ -95,11 +103,19 @@ func (e *ErrorPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dimen
 	msg.Pop()
 
 	btnW, btnH := gtx.Dp(unit.Dp(96)), gtx.Dp(theme.SidebarItemH)
+	// Update before Layout. widget.Clickable.Layout drains the pending click
+	// itself, so a Layout-then-Update pair always reports no click and the button
+	// is inert — the same order bug this package's other buttons document. The
+	// failure mode was the worst kind: an error panel whose only way out did
+	// nothing, with no test clicking it.
+	e.retryHovered = false
+	_, clicked := e.retry.Update(gtx)
 	btnOff := op.Offset(image.Pt((w-btnW)/2, h-btnH-pad)).Push(gtx.Ops)
 	e.retry.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		bg := theme.SurfaceHi
 		if e.retry.Hovered() {
 			bg = theme.Border
+			e.retryHovered = true
 		}
 		stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(btnW, btnH)}, gtx.Dp(theme.Radius)).Push(gtx.Ops)
 		paintRect(gtx, image.Pt(btnW, btnH), bg)
@@ -112,7 +128,7 @@ func (e *ErrorPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dimen
 	})
 	btnOff.Pop()
 
-	if _, clicked := e.retry.Update(gtx); clicked && e.onRetry != nil {
+	if clicked && e.onRetry != nil {
 		e.onRetry()
 	}
 	center.Pop()

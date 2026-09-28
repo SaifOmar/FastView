@@ -816,3 +816,33 @@ func (p *probe) assertMessageVisible(what string, trigger func()) string {
 	}
 	return msg
 }
+
+// clickErrorRetry clicks the error panel's Retry button, found by hovering for
+// it. The card is centred in the grid panel and the button is centred in the
+// card, so one pass down that line finds the row and one pass along it finds the
+// button. Sweeping the whole card would cost tens of thousands of frames, since
+// every hover is a full render.
+func (p *probe) clickErrorRetry() {
+	p.t.Helper()
+	// The card is centred in the grid panel, which starts after the sidebar.
+	midX := (probeSidebarW + probeW) / 2
+	y := -1
+	for yy := probeGridBodyTop; yy < probeH && y < 0; yy += 4 {
+		p.hoverAt(midX, yy)
+		if p.app.errPanel.RetryHovered() {
+			y = yy
+			break
+		}
+	}
+	if y < 0 {
+		p.t.Fatal("the error panel has no Retry button on screen")
+	}
+	for x := midX - 140; x < midX+140; x += 4 {
+		p.hoverAt(x, y)
+		if p.app.errPanel.RetryHovered() {
+			p.clickAt(x, y)
+			return
+		}
+	}
+	p.t.Fatal("the Retry button appeared then disappeared while scanning it")
+}

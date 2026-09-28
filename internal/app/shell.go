@@ -143,12 +143,11 @@ func (a *App) handleGlobalKeys(gtx layout.Context) {
 	dataReady := snap.Connected && snap.HasSel
 
 	// Tab name must be explicit: Gio only matches side-effect keys such as Tab
-	// through a filter that names them (io/key/key.go:30).
-	if a.pressed(gtx, key.Filter{Name: key.NameTab}) {
-		a.cycleZone(gtx, false)
-	}
-	if a.pressed(gtx, key.Filter{Name: key.NameTab, Optional: key.ModShift}) {
-		a.cycleZone(gtx, true)
+	// through a filter that names them (io/key/key.go:30). One filter with Shift
+	// optional, then branch on what was actually held: two filters would both
+	// match a plain Tab, and the zone would advance and immediately come back.
+	if mods, ok := a.pressedMods(gtx, key.Filter{Name: key.NameTab, Optional: key.ModShift}); ok {
+		a.cycleZone(gtx, mods&key.ModShift != 0)
 	}
 	if a.pressed(gtx, key.Filter{Name: "O", Required: key.ModShortcut}) {
 		a.state.SetView(viewConnect)
@@ -189,6 +188,23 @@ func (a *App) setZone(gtx layout.Context, z focusZone) {
 // matched. Draining in a loop matters: two filters can both match one event,
 // and Gio delivers to every match.
 func (a *App) pressed(gtx layout.Context, f key.Filter) bool {
+	_, hit := a.pressedMods(gtx, f)
+	return hit
+}
+
+// pressedMods drains a key filter and reports the modifiers carried by the press
+// it matched.
+//
+// This exists because Gio's key.Filter cannot express "Shift must not be held".
+// A modifier in Optional is *allowed but not required* (io/input/key.go:274), so
+// {Name:"C", Required:ModShortcut, Optional:ModShift} also matches a plain Ctrl+C
+// and, checked first, shadows the filter meant for Ctrl+C alone. That made Tab a
+// no-op — plain Tab matched both the forward and the backward filter, so the zone
+// advanced and came straight back — and made plain Ctrl+C copy the whole row
+// instead of the cell under the cursor. Reading the modifiers off the matched
+// event is the only way to tell those chords apart.
+func (a *App) pressedMods(gtx layout.Context, f key.Filter) (key.Modifiers, bool) {
+	var mods key.Modifiers
 	hit := false
 	for {
 		ev, ok := gtx.Event(f)
@@ -196,10 +212,13 @@ func (a *App) pressed(gtx layout.Context, f key.Filter) bool {
 			break
 		}
 		if e, isKey := ev.(key.Event); isKey && e.State == key.Press {
-			hit = true
+			// Prefer the modifiers of a press: a release of the same chord also
+			// matches the filter, and taking the last one read would let a bare
+			// release of an unmodified key overwrite a shifted press.
+			mods, hit = e.Modifiers, true
 		}
 	}
-	return hit
+	return mods, hit
 }
 
 // handleToolbarKeys drives the toolbar button cursor (ui.md §7 amendment).
@@ -404,10 +423,21 @@ func (a *App) handleGridKeys(gtx layout.Context) {
 		if snap.SelRow >= 0 {
 			a.toggleDetail()
 		}
-	case a.pressed(gtx, key.Filter{Name: "C", Required: key.ModShortcut, Optional: key.ModShift}):
-		a.copySelectedRow(gtx) // Shift+Ctrl+C: whole row as TSV
-	case a.pressed(gtx, key.Filter{Name: "C", Required: key.ModShortcut}):
-		a.copySelectedCell(gtx) // Ctrl+C: the cell under the cursor
+	// One filter with Shift optional, then branch on it. Checked as two
+	// filters, the Shift-optional one matches a plain Ctrl+C first and Ctrl+C
+	// ends up copying the whole row.
+	case func() bool {
+		mods, ok := a.pressedMods(gtx, key.Filter{Name: "C", Required: key.ModShortcut, Optional: key.ModShift})
+		if !ok {
+			return false
+		}
+		if mods&key.ModShift != 0 {
+			a.copySelectedRow(gtx) // Shift+Ctrl+C: whole row as TSV
+		} else {
+			a.copySelectedCell(gtx) // Ctrl+C: the cell under the cursor
+		}
+		return true
+	}():
 	}
 }
 

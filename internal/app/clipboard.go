@@ -12,11 +12,23 @@ import (
 // CopyText places s on the system clipboard as text/plain.
 // UI-thread only: must be called during frame layout.
 func CopyText(gtx layout.Context, s string) {
+	lastCopy = s // UI goroutine only; see LastCopy.
 	gtx.Source.Execute(clipboard.WriteCmd{
 		Type: "text/plain",
 		Data: io.NopCloser(strings.NewReader(s)),
 	})
 }
+
+// lastCopy is the most recent text handed to the clipboard. Gio's io/input
+// exposes no way to read a clipboard back, so this is the only way a test can
+// tell "Ctrl+C copied the cell" from "Ctrl+C copied the whole row" — which is
+// exactly the distinction a shadowed key filter got wrong. Written only from the
+// UI goroutine.
+var lastCopy string
+
+// LastCopy is the most recent text the app copied. For the headless end-to-end
+// tests; see lastCopy.
+func LastCopy() string { return lastCopy }
 
 // CopyCellsTSV copies one row of cells in TSV form.
 func CopyCellsTSV(gtx layout.Context, cells [][]byte) {

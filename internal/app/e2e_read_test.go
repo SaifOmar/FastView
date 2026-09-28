@@ -343,3 +343,36 @@ func TestRightClickEmptySpaceOpensNothing(t *testing.T) {
 		t.Errorf("right-clicking below the last row opened a menu aimed at nothing")
 	}
 }
+
+// TestErrorPanelRetryReloads covers the error panel's only way out. The button
+// called Update after Layout, and widget.Clickable.Layout drains the click
+// itself, so Retry never fired: the app could show a load failure with no way to
+// recover but opening a different table. It is the one place this package's
+// documented Update-then-Layout rule was not followed.
+func TestErrorPanelRetryReloads(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.pump("rows", func() bool { return len(p.snap().Rows) > 0 }, 400)
+
+	// Force the panel up the way a real adapter failure would.
+	p.app.state.SetLoadError(p.app.state.Gen(), "synthetic failure")
+	p.warm()
+	if p.snap().LoadErr == "" {
+		t.Fatal("the load error did not take, so the panel was never shown")
+	}
+	// The panel replaces the grid, so the grid's rows must be gone from the
+	// screen — otherwise this test would pass against the ordinary grid.
+	if p.litCount(image.Rect(probeSidebarW, probeGridBodyTop, probeW, probeGridBodyTop+120)) > 400 {
+		t.Error("the grid is still painted behind the error panel")
+	}
+
+	p.clickErrorRetry()
+	p.pump("the retry to clear the error", func() bool { return p.snap().LoadErr == "" }, 200)
+
+	if got := p.snap().LoadErr; got != "" {
+		t.Errorf("Retry left the error %q on screen — the button did nothing", got)
+	}
+	p.pump("the rows to come back", func() bool { return len(p.snap().Rows) > 0 }, 400)
+	if len(p.snap().Rows) == 0 {
+		t.Error("Retry cleared the error but the table never reloaded")
+	}
+}
