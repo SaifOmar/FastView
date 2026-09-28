@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"fastview/internal/db"
 	"fastview/internal/ui/theme"
 	"gioui.org/f32"
 	"gioui.org/io/input"
@@ -56,8 +57,10 @@ type probe struct {
 	img    *image.RGBA
 	start  time.Time
 	// conn is the fake connection the fixture installed, for tests that need to
-	// steer the adapter itself — holding paging open, for instance.
-	conn *theme.FakeConn
+	// steer the adapter itself — holding paging open, for instance — or to
+	// connect the App without selecting a table.
+	conn    *theme.FakeConn
+	catalog []db.Node
 	// frames counts rendered frames, which some assertions use as a cheap
 	// "nothing changed" signal.
 	frames int
@@ -620,7 +623,7 @@ func newProbeWithFake(t *testing.T, w, h int) *probe {
 	p.app.state.SetView(viewBrowse)
 	// Select the first editable table and wait for its rows, so a test can
 	// interact with the grid rather than the "Select a table" hint.
-	p.conn = fc
+	p.conn, p.catalog = fc, nodes
 	first := firstEditable(nodes)
 	if first.Name == "" {
 		t.Fatal("the fake catalog has no editable table")
@@ -641,6 +644,21 @@ func (p *probe) cellText(row, col int) string {
 		return ""
 	}
 	return string(sn.Rows[row][col])
+}
+
+// connectNoSelection connects the App to the fake catalog without selecting a
+// table, for the paths that must behave when nothing is chosen.
+func (p *probe) connectNoSelection() {
+	p.t.Helper()
+	fc := theme.NewFakeConn(20)
+	nodes, err := fc.Catalog(context.Background())
+	if err != nil {
+		p.t.Fatalf("fake catalog: %v", err)
+	}
+	p.conn, p.catalog = fc, nodes
+	p.app.state.OpenConn(fc, "fake", "fake.db", nodes)
+	p.app.state.SetView(viewBrowse)
+	p.warm()
 }
 
 // clickEditorBarButton clicks the named editor-bar button, found by hovering for

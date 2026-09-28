@@ -693,6 +693,15 @@ func (a *App) selectNode(n db.Node) {
 	gen := a.state.Select(n)
 	a.cellCol = -1 // column sets differ per table; the cell cursor resets
 	a.sidebarKey = nodeKey(n)
+	// Selecting from the sidebar puts the keyboard there. Without this the zone
+	// stayed whatever it was — the toolbar, on a fresh connection — so arrow keys
+	// moved the toolbar cursor and Enter fired a toolbar button while the user
+	// was looking at the table they had just clicked in the sidebar. Only a click
+	// on a cell was setting it, which is why the grid tests all cheated that way.
+	a.zone = zoneSidebar
+	// State.Select clears the filter; the field has to be told, or it keeps
+	// showing a fragment that is no longer in effect.
+	a.filterRow.Reset()
 	snap := a.state.Snapshot()
 	a.loadPages(n, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
 	a.SetTitle(nodeKey(n))
@@ -874,6 +883,13 @@ func (a *App) applyMouseGestures(gtx layout.Context) {
 
 func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
+		// A click in the box is the obvious way to start filtering, and it did
+		// nothing: Gio's Editor does not focus itself, and the only routes to the
+		// field were Ctrl+F and the Tab ring. Focusing on click is also what
+		// syncs the zone, so the arrow keys stop moving the grid afterwards.
+		if a.filterRow.FieldClicked() && a.zone != zoneFilter {
+			a.setZone(gtx, zoneFilter)
+		}
 		return a.filterRow.LayoutWithSep(gtx, a.th, ui.FilterRowProps{
 			Invalid: a.filterRow.Invalid,
 			Focused: a.zone == zoneFilter,
@@ -933,17 +949,32 @@ func (a *App) layoutStatusbar(gtx layout.Context, snap Snapshot) layout.Dimensio
 			rangeStr += " (loading…)"
 		}
 	}
+	// LastMS is zero before the first page lands, and StatusbarProps documents a
+	// negative FetchMS as "unknown" — which right() honours by omitting the
+	// timing. Passing the zero straight through showed a confident "0 ms" for a
+	// database that had not loaded anything yet.
+	fetchMS := snap.LastMS
+	if !snap.HasSel || fetchMS == 0 {
+		fetchMS = -1
+	}
 	return a.statusbar.Layout(gtx, a.th, ui.StatusbarProps{
 		Connected:  snap.Connected,
 		Datasource: snap.DSLabel,
-		FetchMS:    snap.LastMS,
+		FetchMS:    fetchMS,
 		RowRange:   rangeStr,
 	})
 }
 
-// restartStreamGen reloads with an already-obtained generation.
+// restartStreamGen reloads with an already-obtained generation. The HasSel guard
+// is not optional: SetFilter skips validation when no table is selected and still
+// hands back a generation, so applying a filter with nothing selected re-issued
+// the loader for the empty table name. The adapter's "unknown table" error then
+// replaced the grid's "Select a table" hint with an error panel.
 func (a *App) restartStreamGen(gen int) {
 	snap := a.state.Snapshot()
+	if !snap.HasSel || !snap.Connected {
+		return
+	}
 	a.loadPages(snap.SelNode, snap.SortCol, snap.SortDir, snap.Filter, snap.ConnID, gen)
 }
 

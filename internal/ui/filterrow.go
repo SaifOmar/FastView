@@ -39,6 +39,13 @@ type FilterRow struct {
 	clearTag   struct{}
 	clearHover bool
 
+	// fieldTag is the fragment editor's own hit area. Gio's Editor does not take
+	// focus when clicked, so without this the filter could only be reached by
+	// Ctrl+F or the Tab ring — on an app whose premise is that everything is
+	// reachable with the mouse, clicking the box did nothing at all.
+	fieldTag   struct{}
+	FieldClick bool // test-only: the field was clicked this frame
+
 	applied string // last fragment passed to OnFilter (Esc reverts to it)
 	Invalid bool   // set by SetInvalid; cleared by ClearInvalid/Esc/clear
 	ErrMsg  string
@@ -63,6 +70,23 @@ func (f *FilterRow) Text() string { return f.editor.Text() }
 
 // SetText overwrites the editor contents (e.g. Ctrl+F prefill).
 func (f *FilterRow) SetText(s string) { f.editor.SetText(s) }
+
+// FieldClicked reports whether the fragment field was clicked this frame. The
+// shell turns that into a focus command; Gio has no way to focus an editor by
+// itself, and the alternative — a keyboard-only route in — makes the box
+// unreachable with the mouse.
+func (f *FilterRow) FieldClicked() bool { return f.FieldClick }
+
+// Reset clears the field and the applied baseline, for when the active table
+// changes. State.Select clears the filter itself, so without this the box kept
+// showing the previous table's fragment while the grid showed every row: a WHERE
+// clause on screen that was not in effect. Esc would then "revert" to that stale
+// fragment, and Enter would re-apply it to a table it may not even fit.
+func (f *FilterRow) Reset() {
+	f.applied = ""
+	f.ClearInvalid()
+	f.editor.SetText("")
+}
 
 // EditorTag is the focus tag for the fragment editor. The shell hands it to
 // Gio via key.FocusCmd when the filter zone takes focus, and clears focus with
@@ -141,8 +165,23 @@ func (f *FilterRow) Layout(gtx layout.Context, mt *material.Theme, p FilterRowPr
 		clearAll()
 	}
 
-	// Editor text / placeholder.
+	// The editor's own hit area, spanning the text column. Update before any
+	// Layout that would register an overlapping area, so the click is seen here.
+	f.FieldClick = false
 	in := op.Offset(image.Pt(padL, 0)).Push(gtx.Ops)
+	fhit := clip.Rect{Max: image.Pt(textW, h)}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &f.fieldTag)
+	pointer.CursorText.Add(gtx.Ops)
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &f.fieldTag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if e, isP := ev.(pointer.Event); isP && e.Kind == pointer.Press {
+			f.FieldClick = true
+		}
+	}
+	fhit.Pop()
 	if f.editor.Len() == 0 && !gtx.Focused(&f.editor) {
 		drawClippedLabel(gtx, mt, labelOpts{
 			txt: filterPlaceholder, face: font.Font{}, size: theme.SizeCaption,
