@@ -36,27 +36,6 @@ func (a *App) writer() (db.Writer, bool) {
 	return w, ok
 }
 
-// editableCell reports whether the cell cursor is on a cell that can be edited,
-// and why not when it cannot. The reason is what the statusbar shows, so a key
-// is never silently dead.
-func (a *App) editableCell(snap Snapshot) (db.Column, bool, string) {
-	cols := snap.SelNode.Columns
-	if snap.SelRow < 0 || snap.SelRow >= len(snap.Rows) {
-		return db.Column{}, false, "select a row first"
-	}
-	if a.cellCol < 0 || a.cellCol >= len(cols) {
-		return db.Column{}, false, "select a column first"
-	}
-	col := cols[a.cellCol]
-	if !ui.EditableCell(col) {
-		return col, false, col.Name + " is a binary column and cannot be edited as text"
-	}
-	if _, ok := db.Editable(snap.SelNode); !ok {
-		return col, false, snap.SelNode.Name + " has no single-column primary key, so its rows cannot be identified"
-	}
-	return col, true, ""
-}
-
 // beginCellEdit focuses the editor bar on the current cell.
 func (a *App) beginCellEdit(gtx layout.Context, replace bool) {
 	snap := a.state.Snapshot()
@@ -94,7 +73,6 @@ func (a *App) editTarget(t ui.GridTarget, snap Snapshot, gtx layout.Context) {
 	} else {
 		a.editorBar.SetValue(value)
 	}
-	a.editDirty = false
 	// Focus the field so the user can type straight away, which is the whole
 	// point of double-click-to-edit.
 	gtx.Execute(key.FocusCmd{Tag: a.editorBar.EditorTag()})
@@ -151,7 +129,6 @@ func (a *App) saveFromBar(gtx layout.Context, advance int) {
 	// Without this the bar would stay dirty after a successful save, leaving Save
 	// armed and giving the next repaint no value to re-sync from.
 	a.editorBar.MarkSynced()
-	a.editDirty = false
 	node := snap.SelNode
 	connID := snap.ConnID
 	gtx.Execute(key.FocusCmd{Tag: nil})
@@ -170,7 +147,6 @@ func (a *App) revertFromBar(gtx layout.Context) {
 		a.state.SetSelRow(row)
 		a.editorBar.ClearField()
 		a.editorBar.SyncError("")
-		a.editDirty = false
 		a.win.Invalidate()
 		return
 	}
@@ -184,7 +160,6 @@ func (a *App) revertFromBar(gtx layout.Context) {
 		a.editorBar.Restore(snap.Rows[row][col])
 	}
 	a.editorBar.SyncError("")
-	a.editDirty = false
 	a.win.Invalidate()
 }
 
@@ -220,7 +195,7 @@ func (a *App) editorBarProps() ui.EditorBarProps {
 	if col < len(snap.Rows[row]) {
 		p.Value = snap.Rows[row][col]
 	}
-	p.Dirty = a.editDirty
+	p.Dirty = a.editorBar.Dirty()
 
 	if !ui.EditableCell(column) {
 		p.DisabledReason = column.Name + " is binary and cannot be edited as text"
@@ -286,7 +261,6 @@ func (a *App) insertRow(gtx layout.Context) {
 	a.grid.EnsureCellVisible(col)
 	a.editorBar.SyncError("")
 	a.editorBar.ClearField()
-	a.editDirty = false
 	// The field is focused on the next frame, by applyMouseGestures. Doing it here
 	// would be a focus command issued from inside the toolbar's layout, and those
 	// get overtaken by the input-state snapshots Gio takes for the events already
@@ -354,7 +328,6 @@ func (a *App) savePendingInsert(gtx layout.Context) {
 	}
 
 	a.editorBar.MarkSynced()
-	a.editDirty = false
 	connID := snap.ConnID
 	a.runWrite("insert", func(ctx context.Context) error {
 		return w.InsertRow(ctx, table, names, vals)
@@ -371,7 +344,6 @@ func (a *App) deleteSelectedRow(gtx layout.Context) {
 		a.cellCol = -1
 		a.state.SetSelRow(row)
 		a.editorBar.ClearField()
-		a.editDirty = false
 		a.win.Invalidate()
 		return
 	}
@@ -515,7 +487,6 @@ func (a *App) openRowMenu(t ui.GridTarget) {
 		{Label: "Delete row", Shortcut: "Del", Disabled: !writable, Danger: true},
 	}
 	a.menuItems = items
-	_ = a.menuItems
 	a.menu.Open(items, t.At)
 	a.win.Invalidate()
 }
@@ -526,7 +497,7 @@ func (a *App) openRowMenu(t ui.GridTarget) {
 //
 // It switches on the item's label, not on its position. The items are built in
 // openRowMenu and used to be matched by a hand-maintained index beside them, with
-// aa.menuItems kept as a mirror that nothing read — so adding, removing or
+// a.menuItems as a mirror that nothing read — so adding, removing or
 // reordering one item in the menu silently ran a different action, and the
 // compiler could not help. A label is the only identifier that cannot drift.
 func (a *App) dispatchMenu(gtx layout.Context, i int) {

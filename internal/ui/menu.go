@@ -44,7 +44,6 @@ type MenuItem struct {
 	// Shortcut is shown right-aligned as a hint. Keyboard bindings are
 	// secondary here, so this is a reminder, not the primary affordance.
 	Shortcut string
-	OnSelect func()
 }
 
 // ContextMenu is a popup menu. One instance per app; the shell opens and closes
@@ -66,7 +65,7 @@ type ContextMenu struct {
 	scrimTag struct{} // input target for the dismissal scrim (see ScrimTag)
 
 	// Pending is the index of the clicked row, reported to the shell for the
-	// next layout pass. The menu does NOT call OnSelect itself: a click lands
+	// next layout pass. The menu does NOT dispatch the action itself: a click lands
 	// during Layout, where the shell's clipboard and editor calls have no
 	// layout.Context to work with. Reporting the index and letting the shell
 	// dispatch keeps that dependency in one place — the same arrangement the

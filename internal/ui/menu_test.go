@@ -93,19 +93,20 @@ func TestMenuRecordsPosition(t *testing.T) {
 }
 
 // A disabled item stays in the list — the user can see the action exists and
-// learn why it is unavailable — but it must not be registered as clickable, or
-// it would fire OnSelect.
+// learn why it is unavailable — but it must not be registered as clickable, or a
+// click on it would reach the action.
+//
+// This used to assert on a per-item OnSelect callback. Nothing ever invoked it,
+// so the assertion could not fail; the field has been removed in favour of the
+// menu's Pending mechanism, which is how clicks actually reach the shell. A
+// disabled item has no position, so there is nothing to click.
 func TestMenuDisabledItemsAreInert(t *testing.T) {
 	m := NewContextMenu()
-	fired := false
-	m.Open([]MenuItem{{Label: "Insert row", Disabled: true, OnSelect: func() { fired = true }}}, image.Pt(0, 0))
+	m.Open([]MenuItem{{Label: "Insert row", Disabled: true}}, image.Pt(0, 0))
 	if len(m.items) != 1 {
 		t.Fatalf("items = %d, want the disabled item kept", len(m.items))
 	}
 	if !m.items[0].Disabled {
 		t.Error("the Disabled flag was not preserved")
-	}
-	if fired {
-		t.Error("a disabled item fired")
 	}
 }

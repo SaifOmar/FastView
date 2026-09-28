@@ -411,10 +411,6 @@ func (e *EditorBar) Dirty() bool {
 	return e.editor.Text() != e.lastSynced
 }
 
-// SetValueFor applies p.Value to the field if it is not already showing it.
-// Called each frame so the bar follows a selection change.
-func (e *EditorBar) SetValueFor(val []byte) { e.SetValue(val) }
-
 // ParseFieldValue converts the field's text to a cell value, using the same
 // NULL convention as the inline editor.
 func ParseFieldValue(text string, nullable bool) (val []byte, notNull bool) {

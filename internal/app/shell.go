@@ -489,7 +489,6 @@ func (a *App) discardPendingIfLeavingRow(next int) {
 		a.cellCol = -1
 		a.state.SetSelRow(row)
 		a.editorBar.ClearField()
-		a.editDirty = false
 	}
 }
 
@@ -837,7 +836,6 @@ func (a *App) layoutEditorBar(gtx layout.Context) layout.Dimensions {
 		}
 		dirty = a.editorBar.Dirty()
 	}
-	a.editDirty = dirty
 
 	props := a.editorBarProps()
 	props.Dirty = dirty

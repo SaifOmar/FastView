@@ -136,47 +136,6 @@ func (e *ErrorPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dimen
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)}
 }
 
-// InlineGroupError is the sidebar group-level inline error with a retry link
-// (ui.md §5 sidebar row).
-type InlineGroupError struct {
-	tag widget.Clickable
-
-	msg     string
-	OnRetry func()
-}
-
-func (g *InlineGroupError) Update(msg string, onRetry func()) {
-	g.msg, g.OnRetry = msg, onRetry
-}
-
-func (g *InlineGroupError) Layout(gtx layout.Context, mt *material.Theme) layout.Dimensions {
-	if g.msg == "" {
-		return layout.Dimensions{}
-	}
-	h := gtx.Dp(theme.SidebarItemH)
-	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
-	g.tag.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		msgOpts := labelOpts{
-			txt:  TruncateMiddle(g.msg+" — ", 40),
-			face: font.Font{}, size: theme.SizeCaption,
-			color: theme.TextFaint, w: gtx.Constraints.Max.X, h: h,
-		}
-		mw := measureLabel(gtx, mt, msgOpts)
-		msgOpts.w = mw
-		drawClippedLabel(gtx, mt, msgOpts)
-		// "retry" reads as a link → Accent (token table: Accent = links).
-		drawClippedLabel(gtx, mt, labelOpts{
-			txt: "retry", face: font.Font{}, size: theme.SizeCaption,
-			color: theme.Accent, w: gtx.Constraints.Max.X - mw, h: h,
-		})
-		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
-	})
-	if _, clicked := g.tag.Update(gtx); clicked && g.OnRetry != nil {
-		g.OnRetry()
-	}
-	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
-}
-
 // CenteredLabel draws a single-line label centered both axes in (w, h).
 // Used by toolbar buttons and other flat chrome.
 func CenteredLabel(gtx layout.Context, mt *material.Theme, txt string, h int, col colorNRGBA) layout.Dimensions {

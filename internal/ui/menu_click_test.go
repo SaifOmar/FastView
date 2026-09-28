@@ -29,18 +29,16 @@ func menuItemOrigins(t *testing.T, items []MenuItem) []image.Point {
 // teaches the user nothing.
 func TestMenuDisabledItemDoesNotFire(t *testing.T) {
 	m := NewContextMenu()
-	fired := false
-	m.Open([]MenuItem{{Label: "Delete row", Disabled: true, OnSelect: func() { fired = true }}}, image.Pt(10, 10))
+	m.Open([]MenuItem{{Label: "Delete row", Disabled: true}}, image.Pt(10, 10))
 	if !m.IsOpen() {
 		t.Fatal("the menu did not open")
 	}
-	// No Pending index is ever set for a disabled item, because the layout loop
-	// skips it before touching the clickable.
-	if _, ok := m.TakePending(); ok {
+	// A disabled item is what actually stops the click, and it is reported as no
+	// Pending at all. The old version of this test also asserted on an OnSelect
+	// callback, which nothing ever invoked, so it passed whatever the menu did —
+	// including firing a destructive action.
+	if _, clicked := m.TakePending(); clicked {
 		t.Error("a disabled item reported a click")
-	}
-	if fired {
-		t.Error("a disabled item fired")
 	}
 }
 

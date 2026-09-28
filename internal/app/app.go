@@ -69,12 +69,9 @@ type App struct {
 	// editorBar is the always-visible cell editor at the foot of the grid
 	// (P5-C4): an input field plus Save / Revert / Delete for the selected row.
 	editorBar *ui.EditorBar
-	// editDirty tracks whether the field differs from the stored value, so the
-	// bar only offers Save when there is something to save.
-	editDirty bool
 	// editBusy is set while a save is in flight, to block a second submit.
 	editBusy bool
-	// menuItems mirrors what openRowMenu built, so dispatchMenu can act on the
+	// menuItems is what openRowMenu built, so dispatchMenu can act on the
 	// clicked index without rebuilding the list (P5-C3).
 	menuItems []ui.MenuItem
 

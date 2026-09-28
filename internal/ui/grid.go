@@ -45,8 +45,6 @@ type GridProps struct {
 	OnInvalidate func()
 	OnSort       func(col string, dir db.SortDir)
 	OnSelect     func(rowIdx int)
-	OnFilter     func(fragment string)
-	OnExport     func()
 }
 
 // rowTag is a per-row input tag; value identity makes event lookup stable.
