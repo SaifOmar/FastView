@@ -63,7 +63,6 @@ type GridTarget struct {
 	At image.Point
 }
 
-// colTag identifies a column edge for resize and sort input.
 // nullToken is what the inline editor shows for, and accepts as, SQL NULL.
 // The dbeaver and sqlite3 CLI both use this convention; it is the first thing a
 // database-literate user will try. The trade-off is that the literal 4-character
@@ -92,8 +91,6 @@ func parseEditValue(text string, nullable bool) (val []byte, notNull bool) {
 	}
 	return []byte(text), false
 }
-
-type colTag int
 
 // Grid is the grid's persistent widget state; one instance per mounted grid.
 type Grid struct {
@@ -136,10 +133,11 @@ type Grid struct {
 	metric    unit.Metric
 	viewportW int
 
-	// bodyTag covers the row viewport. A right-click anywhere in it is delivered
-	// with coordinates relative to this op, so the cell under the pointer is a
-	// division and a column walk, not a tag per cell (P5-C3).
-	bodyTag struct{}
+	// contentTag covers the whole grid content — the sticky header and the row
+	// viewport. Input is resolved against it in code (handleContentEvents), so
+	// the cell or column under the pointer is a division and a column walk
+	// rather than a tag per cell or per column (P5-C3).
+	contentTag struct{}
 	// lastRowCount is how many rows were painted last frame. It bounds a click
 	// from landing on empty space below the data.
 	lastRowCount int
@@ -366,18 +364,19 @@ func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layou
 		// Min.X pins the element to the full content width; without it the
 		// list would squeeze the columns to the viewport and never scroll.
 		gtx.Constraints.Min.X = contentW
+		// One input target for the whole content, registered outside the
+		// header's own clip. Input areas declared *inside* that clip are never
+		// reached in this layout, so per-column targets there left sorting, the
+		// header hover tint and the resize grips all dead to the mouse; the
+		// header is resolved in code from this one target instead (see
+		// handleContentEvents). The per-row tags below sit inside it, so a click
+		// on a row still reaches the row rather than falling through here.
+		event.Op(gtx.Ops, &g.contentTag)
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return g.header(gtx, mt, p, widths)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				// Register the viewport as one input target, so a right-click
-				// anywhere in the data resolves to its cell through CellAt rather
-				// than needing a tag per cell (P5-C3). Gio delivers a pointer event
-				// to the topmost interested area, so this coexists with the per-row
-				// tags below: the rows sit inside it and win for their own bounds,
-				// while empty space beside and below them falls here.
-				event.Op(gtx.Ops, &g.bodyTag)
 				var seen []rowTag
 				dims := g.list.Layout(gtx, len(p.Rows), func(gtx layout.Context, i int) layout.Dimensions {
 					tag := rowTag(i)
@@ -386,7 +385,6 @@ func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layou
 				})
 				g.lastRowCount = len(p.Rows)
 				g.handleRowEvents(gtx, p, seen)
-				g.handleBodyEvents(gtx)
 				return dims
 			}),
 		)
@@ -405,6 +403,7 @@ func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layou
 	dims := lst.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
 		return body(gtx)
 	})
+	g.handleContentEvents(gtx, p)
 	// Occupy reserves the bar's thickness inside the content, so the scrollable
 	// width is what the caller offered minus the indicator.
 	g.viewportW = max(viewportW-gtx.Dp(lst.Width()), 0)
@@ -442,15 +441,12 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 	stack := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, h)}.Push(gtx.Ops)
 	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, h), theme.Surface)
 
-	var seen []colTag
-	var grips []gripTag
 	x := 0
 	for i, col := range p.Columns {
 		if i >= len(widths) || x >= gtx.Constraints.Max.X {
 			break // clip-at-column-edge: never lay out off-screen columns
 		}
 		wpx := min(gtx.Dp(widths[i]), gtx.Constraints.Max.X-x)
-		tag := colTag(i)
 
 		labelColor := theme.TextDim
 		activeSort := hasSortGlyph(p.SortCol, p.SortDir, col.Name)
@@ -479,20 +475,14 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 			drawSortArrow(gtx, cx, cy, sortArrowSize, sortAsc(p.SortDir), theme.Accent)
 		}
 
-		event.Op(gtx.Ops, tag)
 		pointer.CursorPointer.Add(gtx.Ops)
-		seen = append(seen, tag)
 
-		// Resize grip on the column's right edge. Registered after the sort
-		// target so it sits on top: Gio hands a pointer event to the topmost
-		// interested area, and the 6px grip wins over the rest of the column.
-		// Positions arrive in the grip's local space, which is what the drag
-		// handler needs.
+		// Resize grip on the column's right edge, 6px wide. Grip, cursor and
+		// paint all key off g.hoverGrip and g.drag, which handleContentEvents
+		// maintains from the single content target.
 		gripHot := g.hoverGrip == i || (g.drag.active && g.drag.col == i)
 		gripX := x + wpx - ResizeHitW/2
 		grip := op.Offset(image.Pt(gripX, 0)).Push(gtx.Ops)
-		gt := gripTag(i)
-		event.Op(gtx.Ops, gt)
 		if gripHot {
 			pointer.CursorColResize.Add(gtx.Ops)
 			gripCol := theme.TextDim
@@ -506,12 +496,9 @@ func (g *Grid) header(gtx layout.Context, mt *material.Theme, p GridProps, width
 			line.Pop()
 		}
 		grip.Pop()
-		grips = append(grips, gt)
 
 		x += wpx
 	}
-	g.handleHeaderEvents(gtx, p, seen)
-	g.handleGripEvents(gtx, grips)
 	stack.Pop()
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
@@ -539,81 +526,6 @@ func hasSortGlyph(activeCol string, dir db.SortDir, col string) bool {
 // sortAsc reports whether the active sort direction is ascending.
 func sortAsc(dir db.SortDir) bool { return dir == db.SortAsc }
 
-// gripTag identifies a column edge's resize hit area.
-type gripTag int
-
-// handleGripEvents drives hover feedback and the resize drag (ui.md §4.1:
-// 6px hit area, min 48px). On drag the pointer's grip-local x becomes the new
-// column width: the grab offset is subtracted so the edge does not jump to the
-// cursor on press, and the result is clamped by setColWidth.
-func (g *Grid) handleGripEvents(gtx layout.Context, seen []gripTag) {
-	// While a drag is live the grip also listens for Drag/Release, so the drag
-	// survives the pointer leaving the 6px hit area.
-	kinds := pointer.Enter | pointer.Leave
-	if g.drag.active {
-		kinds |= pointer.Drag | pointer.Release
-	}
-	for _, tag := range seen {
-		i := int(tag)
-		for {
-			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: kinds})
-			if !ok {
-				break
-			}
-			e, isPointer := ev.(pointer.Event)
-			if !isPointer {
-				continue
-			}
-			switch e.Kind {
-			case pointer.Enter:
-				g.hoverGrip = i
-			case pointer.Leave:
-				if g.hoverGrip == i {
-					g.hoverGrip = -1
-				}
-			case pointer.Drag:
-				if !g.drag.active || g.drag.col != i {
-					continue
-				}
-				newPx := float32(gtx.Dp(g.drag.startW)) - float32(g.drag.grabOff) + e.Position.X
-				g.setColWidth(i, gtx.Metric.PxToDp(int(newPx)))
-				if p := g.onInvalidate; p != nil {
-					p() // a bare pointer drag does not schedule a frame on its own
-				}
-			case pointer.Release:
-				g.drag = resizeDrag{col: -1}
-			}
-		}
-	}
-	// Press is only listened for outside an active drag, so a second grip
-	// cannot hijack a drag in progress.
-	if g.drag.active {
-		return
-	}
-	for _, tag := range seen {
-		for {
-			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
-			if !ok {
-				break
-			}
-			e, isPointer := ev.(pointer.Event)
-			if !isPointer || e.Kind != pointer.Press {
-				continue
-			}
-			i := int(tag)
-			if i < 0 || i >= len(g.widthsD) {
-				continue
-			}
-			g.drag = resizeDrag{
-				active:  true,
-				col:     i,
-				grabOff: int(e.Position.X),
-				startW:  g.widthsD[i],
-			}
-		}
-	}
-}
-
 // EnsureCellVisible scrolls horizontally so column i is inside the viewport,
 // by the minimum amount. P4-C2: the P4-C1 cell cursor needs this now that
 // columns can sit off-screen. Called before Layout — layout.List reads its
@@ -640,40 +552,6 @@ func (g *Grid) EnsureCellVisible(i int) {
 	}
 	pos.Offset = min(max(pos.Offset, 0), maxOff)
 	pos.BeforeEnd = true
-}
-
-func (g *Grid) handleHeaderEvents(gtx layout.Context, p GridProps, seen []colTag) {
-	for _, tag := range seen {
-		for {
-			ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press | pointer.Enter | pointer.Leave})
-			if !ok {
-				break
-			}
-			e, isPointer := ev.(pointer.Event)
-			if !isPointer {
-				continue
-			}
-			i := int(tag)
-			switch e.Kind {
-			case pointer.Enter:
-				g.hoverCol = i
-			case pointer.Leave:
-				if g.hoverCol == i {
-					g.hoverCol = -1
-				}
-			case pointer.Press:
-				if p.OnSort == nil || i >= len(p.Columns) {
-					continue
-				}
-				col := p.Columns[i]
-				cur := db.SortNone
-				if col.Name == p.SortCol {
-					cur = p.SortDir
-				}
-				p.OnSort(col.Name, NextSort(cur))
-			}
-		}
-	}
 }
 
 func (g *Grid) row(gtx layout.Context, mt *material.Theme, p GridProps, widths []unit.Dp, i int, tag rowTag) layout.Dimensions {
@@ -829,32 +707,126 @@ func (g *Grid) CellAt(p image.Point) (GridTarget, bool) {
 	return GridTarget{Row: row, Col: col, At: p}, true
 }
 
-// handleBodyEvents resolves a right-click anywhere in the row viewport to the
-// cell under the pointer (P5-C3). A right-click on empty space below the data
-// opens nothing, which is why a cell must resolve first.
-func (g *Grid) handleBodyEvents(gtx layout.Context) {
+// handleContentEvents resolves every pointer interaction over the grid's own
+// content — the sticky header and the row viewport — from the single target
+// registered in body.
+//
+// The header deliberately does not register per-column or per-grip targets. An
+// input area declared inside the header's own clip is never reached in this
+// layout, which left three mouse affordances dead while looking correct:
+// sorting by clicking a header, the header hover tint, and dragging a column
+// edge to resize it. Resolving the header in code from a target that is known
+// to be reachable keeps all three working, and gives the row viewport the same
+// treatment it already had for right-click (P5-C3).
+func (g *Grid) handleContentEvents(gtx layout.Context, p GridProps) {
+	headerH := g.metric.Dp(theme.GridHeaderH)
+
+	// Move rather than Enter/Leave: the pointer stays inside the content while
+	// travelling from the rows up into the header, so no new Enter is delivered
+	// and the hover tint would never update.
+	kinds := pointer.Move | pointer.Press
+	if g.drag.active {
+		// While dragging, the target keeps Drag/Release so the resize survives
+		// the pointer leaving the 6px grip.
+		kinds |= pointer.Drag | pointer.Release
+	}
+
 	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &g.bodyTag, Kinds: pointer.Press})
+		ev, ok := gtx.Event(pointer.Filter{Target: &g.contentTag, Kinds: kinds})
 		if !ok {
 			break
 		}
 		e, isPointer := ev.(pointer.Event)
-		if !isPointer || e.Kind != pointer.Press {
+		if !isPointer {
 			continue
 		}
-		if !e.Buttons.Contain(pointer.ButtonSecondary) {
-			continue
+		at := image.Pt(int(e.Position.X), int(e.Position.Y))
+		inHeader := at.Y >= 0 && at.Y < headerH
+
+		switch e.Kind {
+		case pointer.Move:
+			if inHeader {
+				g.hoverCol, g.hoverGrip = g.colAt(at.X), g.gripAt(at.X)
+			} else {
+				g.hoverCol, g.hoverGrip = -1, -1
+			}
+			if p.OnInvalidate != nil {
+				p.OnInvalidate()
+			}
+
+		case pointer.Press:
+			if e.Buttons.Contain(pointer.ButtonSecondary) {
+				// A right-click in the data opens the row menu. The header
+				// offset has to come off first: CellAt works in row-viewport
+				// coordinates.
+				if inHeader {
+					continue
+				}
+				if t, ok := g.CellAt(image.Pt(at.X, at.Y-headerH)); ok {
+					g.pendingMenu = t
+					g.hasMenu = true
+				}
+				continue
+			}
+			if !inHeader {
+				continue
+			}
+			// A press within the resize grip starts a drag; anywhere else in the
+			// column sorts, cycling none → asc → desc → none (ui.md §4.1).
+			if i := g.gripAt(at.X); i >= 0 {
+				g.drag = resizeDrag{active: true, col: i, grabOff: g.gripOffset(at.X, i), startW: g.widthsD[i]}
+				continue
+			}
+			col := g.colAt(at.X)
+			if p.OnSort == nil || col < 0 || col >= len(p.Columns) {
+				continue
+			}
+			name := p.Columns[col].Name
+			cur := db.SortNone
+			if name == p.SortCol {
+				cur = p.SortDir
+			}
+			p.OnSort(name, NextSort(cur))
+
+		case pointer.Drag:
+			if !g.drag.active {
+				continue
+			}
+			// The grip tracks the column's right edge, so the drag has to be
+			// measured from where that edge is now, not where it started.
+			localX := at.X - g.gripOffset(0, g.drag.col)
+			newPx := float32(gtx.Dp(g.drag.startW)) - float32(g.drag.grabOff) + float32(localX)
+			g.setColWidth(g.drag.col, g.metric.PxToDp(int(newPx)))
+			if p.OnInvalidate != nil {
+				p.OnInvalidate() // a bare pointer drag does not schedule a frame
+			}
+
+		case pointer.Release:
+			g.drag = resizeDrag{col: -1}
 		}
-		t, resolved := g.CellAt(image.Pt(int(e.Position.X), int(e.Position.Y)))
-		if !resolved {
-			continue
-		}
-		g.pendingMenu = t
-		g.hasMenu = true
 	}
 }
 
-// colAt maps a row-local x offset to a column index, or -1 past the last column.
+// gripAt returns the column whose resize grip covers a content-space x, or -1.
+func (g *Grid) gripAt(x int) int {
+	for i := range g.widthsD {
+		if left, w := cellBounds(g.widthsD, i, g.metric); x >= left+w-ResizeHitW && x <= left+w {
+			return i
+		}
+	}
+	return -1
+}
+
+// gripOffset is the grip's left edge for column i, in content-space x. The drag
+// math is expressed relative to it, matching the grip-local coordinates the
+// per-grip targets used to deliver.
+func (g *Grid) gripOffset(x, i int) int {
+	left, w := cellBounds(g.widthsD, i, g.metric)
+	return x - (left + w - ResizeHitW)
+}
+
+// colAt maps a content-space x offset to a column index, or -1 past the last
+// column.
 func (g *Grid) colAt(x int) int {
 	if len(g.widthsD) == 0 {
 		return -1
@@ -869,3 +841,22 @@ func (g *Grid) colAt(x int) int {
 	}
 	return len(g.widthsD) - 1
 }
+
+// HoverCol reports which column's header the pointer is over, or -1. Exported
+// for the headless end-to-end tests, which locate the header's hit area by
+// hovering rather than by hardcoding an offset that a token change would break.
+func (g *Grid) HoverCol() int { return g.hoverCol }
+
+// ColWidth is a column's current width, in dp. ColWidth and HoverGrip are
+// exported for the headless end-to-end tests: resizing has no other observable
+// effect, so without a way to read the width and confirm the grip is under the
+// pointer, "the grip is dead" and "the drag did nothing" look identical.
+func (g *Grid) ColWidth(i int) unit.Dp {
+	if i < 0 || i >= len(g.widthsD) {
+		return 0
+	}
+	return g.widthsD[i]
+}
+
+// HoverGrip reports which column's resize grip the pointer is over, or -1.
+func (g *Grid) HoverGrip() int { return g.hoverGrip }

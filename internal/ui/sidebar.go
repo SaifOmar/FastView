@@ -419,3 +419,17 @@ func (s *Sidebar) handleEvents(gtx layout.Context, p SidebarProps, rows []sideba
 		}
 	}
 }
+
+// IsCollapsed reports whether a group is currently collapsed. Exported for the
+// headless end-to-end tests, which need to assert that a click landed on the
+// row they aimed at rather than inferring it from a selection that may not have
+// moved for other reasons.
+func (s *Sidebar) IsCollapsed(label string) bool { return s.collapsedGroups[label] }
+
+// HoverKey reports which row the pointer is currently over, or "" when the
+// pointer is elsewhere. Exported for the headless end-to-end tests: they need to
+// locate a row *by name* to click it, because hardcoded pixel offsets go stale
+// the moment a spacing token changes — and because clicking a table row toggles
+// its children, which moves the rows below it, so a fixed y cannot be trusted
+// even within one test. Hovering is side-effect free, so it is safe to scan with.
+func (s *Sidebar) HoverKey() string { return s.hoverKey }

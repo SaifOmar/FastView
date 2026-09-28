@@ -26,25 +26,23 @@ import (
 func TestWriteScopeIsLiveDuringTheWrite(t *testing.T) {
 	a := newBareApp()
 
-	ran := false
-	var sawCancelled error
+	// The write function runs on runWrite's goroutine, so its observations are
+	// handed back over a channel: a plain flag read from the test goroutine is a
+	// data race, not a synchronisation.
+	type outcome struct{ ctxErr error }
+	done := make(chan outcome, 1)
 	a.runWrite("update", func(ctx context.Context) error {
-		ran = true
-		sawCancelled = ctx.Err()
+		done <- outcome{ctxErr: ctx.Err()}
 		return nil
 	}, "conn-1", afterKeep, 0)
 
-	// runWrite is asynchronous; the goroutine posts its result through a.post.
-	// Pump until the write function has run.
-	deadline := time.Now().Add(2 * time.Second)
-	for !ran && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if !ran {
+	select {
+	case got := <-done:
+		if got.ctxErr != nil {
+			t.Errorf("the write ran with a cancelled context (%v) — its statement would have been discarded", got.ctxErr)
+		}
+	case <-time.After(2 * time.Second):
 		t.Fatal("the write function never ran")
-	}
-	if sawCancelled != nil {
-		t.Errorf("the write ran with a cancelled context (%v) — its statement would have been discarded", sawCancelled)
 	}
 }
 
