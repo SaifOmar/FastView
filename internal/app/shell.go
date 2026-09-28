@@ -411,10 +411,14 @@ func (a *App) handleGridKeys(gtx layout.Context) {
 		a.setSelRow(clampRow(snap.SelRow, 1, rows))
 	case a.pressed(gtx, key.Filter{Name: key.NameUpArrow}):
 		a.setSelRow(clampRow(snap.SelRow, -1, rows))
+	// Paging moves the *selection*, not just the viewport. Scrolling the view alone
+	// did nothing observable: EnsureRowVisible pulls the view straight back to the
+	// selection on the next frame, so both keys were dead. Moving the selection is
+	// also what a spreadsheet does, and what makes the keys worth having.
 	case a.pressed(gtx, key.Filter{Name: key.NamePageDown}):
-		a.grid.ScrollRows(a.grid.VisibleRows())
+		a.setSelRow(clampRow(snap.SelRow, a.grid.VisibleRows(), rows))
 	case a.pressed(gtx, key.Filter{Name: key.NamePageUp}):
-		a.grid.ScrollRows(-a.grid.VisibleRows())
+		a.setSelRow(clampRow(snap.SelRow, -a.grid.VisibleRows(), rows))
 	case a.pressed(gtx, key.Filter{Name: key.NameHome}):
 		a.setSelRow(0)
 	case a.pressed(gtx, key.Filter{Name: key.NameEnd}):

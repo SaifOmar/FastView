@@ -139,6 +139,8 @@ type Grid struct {
 	// lastRowCount is how many rows were painted last frame. It bounds a click
 	// from landing on empty space below the data.
 	lastRowCount int
+	// visibleRows is the viewport's row capacity, measured each layout.
+	visibleRows int
 
 	onInvalidate func() // repaint hook, set per-frame from GridProps
 }
@@ -230,7 +232,13 @@ func (g *Grid) setColWidth(i int, w unit.Dp) {
 
 // VisibleRows reports how many rows fit the viewport, used by the shell to
 // translate PgUp/PgDn into a row delta. Returns 0 before the first Layout.
-func (g *Grid) VisibleRows() int { return g.list.Position.Count }
+// VisibleRows is how many rows fit in the viewport, measured during layout. The
+// paging keys move the selection by this much.
+//
+// It used to return layout.List's Position.Count, which is how many rows have
+// been loaded rather than how many are on screen — the same number once a small
+// table is fully paged. Paging by it scrolled the length of the table.
+func (g *Grid) VisibleRows() int { return max(1, g.visibleRows) }
 
 // EnsureRowVisible scrolls the minimum amount to bring row i into view, so
 // arrow-key navigation follows the selection. A no-op when the row is already
@@ -375,6 +383,14 @@ func (g *Grid) Layout(gtx layout.Context, mt *material.Theme, p GridProps) layou
 				return g.header(gtx, mt, p, widths)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				// How many rows actually fit on screen, for the paging keys. This has
+				// to be measured here: layout.List's Position.Count is how many rows
+				// have been *loaded*, which after a full load is every row in the
+				// table. Paging by that would jump the length of the table.
+				rowH := gtx.Dp(theme.GridRowH)
+				if rowH > 0 {
+					g.visibleRows = max(1, gtx.Constraints.Max.Y/rowH)
+				}
 				var seen []rowTag
 				dims := g.list.Layout(gtx, len(p.Rows), func(gtx layout.Context, i int) layout.Dimensions {
 					tag := rowTag(i)
