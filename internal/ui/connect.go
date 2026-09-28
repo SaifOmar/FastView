@@ -59,6 +59,12 @@ func (c *Connect) Path() string { return c.editor.Text() }
 // SetPath overwrites the editor (e.g. recent selected).
 func (c *Connect) SetPath(p string) { c.editor.SetText(p) }
 
+// EditorTag is the path field's focus tag, so the shell can hand Gio a focus
+// command when the connect screen comes up. Without it the card is the one
+// screen the user cannot type into: every cell click focuses the editor bar, and
+// nothing ever focuses this field.
+func (c *Connect) EditorTag() event.Tag { return &c.editor }
+
 // ValidateSQLitePath is the built-in validation used when Props.Validate is nil.
 func ValidateSQLitePath(path string) error {
 	info, err := os.Stat(path)

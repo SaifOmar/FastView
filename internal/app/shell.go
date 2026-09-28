@@ -59,7 +59,25 @@ func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
 	a.handleKeys(gtx)
 	snap := a.state.Snapshot()
 	if snap.View == viewConnect || !snap.Connected {
-		return a.layoutConnectScreen(gtx)
+		// Focus the path field whenever the connect screen is up, and the card
+		// takes focus on its own as soon as the app opens. The field's FocusCmd
+		// is issued here, at the top of a frame, because a focus command issued
+		// from inside a layout is overtaken by the input-state snapshots Gio takes
+		// for the events already in flight.
+		if !gtx.Focused(a.connect.EditorTag()) {
+			gtx.Execute(key.FocusCmd{Tag: a.connect.EditorTag()})
+		}
+		// The status bar comes with the connect screen. A failed open reports
+		// through it, and without this a connection error was reported into a
+		// status bar that was never laid out — so opening the wrong file, or a
+		// directory, or a truncated one, rendered a frame identical to the one
+		// before the click. The user got no signal at all.
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Flexed(1, a.layoutConnectScreen),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return a.layoutStatusbar(gtx, snap)
+			}),
+		)
 	}
 	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(a.layoutToolbar),
@@ -151,6 +169,11 @@ func (a *App) handleGlobalKeys(gtx layout.Context) {
 	}
 	if a.pressed(gtx, key.Filter{Name: "O", Required: key.ModShortcut}) {
 		a.state.SetView(viewConnect)
+		// Release the editor field. Every cell click focuses it, and
+		// handleKeys returns early while it holds focus, so without this the
+		// connect card came up with the keyboard still in the (now invisible)
+		// field and nothing could be typed into the path box.
+		gtx.Execute(key.FocusCmd{Tag: nil})
 		a.win.Invalidate()
 	}
 	if a.pressed(gtx, key.Filter{Name: "F", Required: key.ModShortcut}) {
