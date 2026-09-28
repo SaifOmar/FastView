@@ -515,26 +515,37 @@ func (a *App) openRowMenu(t ui.GridTarget) {
 		{Label: "Delete row", Shortcut: "Del", Disabled: !writable, Danger: true},
 	}
 	a.menuItems = items
+	_ = a.menuItems
 	a.menu.Open(items, t.At)
 	a.win.Invalidate()
 }
 
 // dispatchMenu runs the item the user clicked. Menu order must match the items
 // built in openRowMenu.
+// dispatchMenu runs the item the user clicked.
+//
+// It switches on the item's label, not on its position. The items are built in
+// openRowMenu and used to be matched by a hand-maintained index beside them, with
+// aa.menuItems kept as a mirror that nothing read — so adding, removing or
+// reordering one item in the menu silently ran a different action, and the
+// compiler could not help. A label is the only identifier that cannot drift.
 func (a *App) dispatchMenu(gtx layout.Context, i int) {
+	if i < 0 || i >= len(a.menuItems) {
+		return
+	}
 	snap := a.state.Snapshot()
-	switch i {
-	case 0: // Edit cell — prefill, so an existing value can be tweaked
+	switch a.menuItems[i].Label {
+	case "Edit cell": // prefill, so an existing value can be tweaked
 		a.editTarget(ui.GridTarget{Row: snap.SelRow, Col: a.cellCol}, snap, gtx)
-	case 1:
+	case "Copy cell":
 		a.copySelectedCell(gtx)
-	case 2:
+	case "Copy row":
 		a.copySelectedRow(gtx)
-	case 3:
+	case "Row info":
 		a.toggleDetail()
-	case 4:
+	case "Insert row":
 		a.insertRow(gtx)
-	case 5:
+	case "Delete row":
 		a.deleteSelectedRow(gtx)
 	}
 	a.win.Invalidate()

@@ -54,6 +54,14 @@ type ContextMenu struct {
 	click []widget.Clickable
 	hover int
 
+	// rowH and padTop are the card's row metrics, recorded alongside cardBox.
+	rowH, padTop int
+	// cardBox is the card's rectangle in window coordinates, recorded each frame.
+	// HandleDismiss needs it because the scrim is an event.Op area, and Gio
+	// delivers a press to an area and to all of its ancestors — so the scrim sees
+	// presses that landed on an item too.
+	cardBox image.Rectangle
+
 	open     bool
 	scrimTag struct{} // input target for the dismissal scrim (see ScrimTag)
 
@@ -98,6 +106,50 @@ func (c *ContextMenu) Close() {
 
 // TakePending returns the clicked item's index and clears it, so exactly one
 // click produces exactly one action.
+// ItemCenter is the window point at the middle of the named item, or ok=false if
+// the menu has no such item. Exported for the headless end-to-end tests: the card
+// is anchored to the click that opened it and flips at the window edges, so
+// locating an item by scanning for it costs tens of thousands of frames. A
+// disabled item has no hit area and reports no point, which is the same answer the
+// menu itself gives.
+func (c *ContextMenu) ItemCenter(label string) (image.Point, bool) {
+	if c.cardBox.Empty() {
+		return image.Point{}, false
+	}
+	for i, it := range c.items {
+		if it.Label != label || it.Disabled {
+			continue
+		}
+		rowH := c.rowH
+		y := c.cardBox.Min.Y + c.padTop + rowH*i + rowH/2
+		x := (c.cardBox.Min.X + c.cardBox.Max.X) / 2
+		return image.Pt(x, y), true
+	}
+	return image.Point{}, false
+}
+
+// Labels are the item labels currently in the menu, in order. For the headless
+// end-to-end tests, so a failure can say what the menu actually offered.
+func (c *ContextMenu) Labels() []string {
+	out := make([]string, len(c.items))
+	for i, it := range c.items {
+		out[i] = it.Label
+	}
+	return out
+}
+
+// HoveredLabel is the label of the item under the pointer, or "". Exported for
+// the headless end-to-end tests, which click menu items by name: the card is
+// anchored to the click that opened it and grows downward from token-derived
+// offsets, so a hardcoded pixel would be wrong the moment the item list or a
+// spacing token changed.
+func (c *ContextMenu) HoveredLabel() string {
+	if c.hover < 0 || c.hover >= len(c.items) {
+		return ""
+	}
+	return c.items[c.hover].Label
+}
+
 func (c *ContextMenu) TakePending() (int, bool) {
 	i, ok := c.Pending, c.PendingValid
 	c.Pending, c.PendingValid = 0, false
@@ -116,17 +168,33 @@ func (c *ContextMenu) IsOpen() bool { return c.open }
 // area, so a pass-through click would fall through to the grid and start a cell
 // edit underneath the menu that is closing.
 func (c *ContextMenu) HandleDismiss(gtx layout.Context, tag event.Tag) bool {
+	dismissed := false
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
 		if !ok {
 			break
 		}
-		if e, isPointer := ev.(pointer.Event); isPointer && e.Kind == pointer.Press {
-			c.Close()
-			return true
+		e, isPointer := ev.(pointer.Event)
+		if !isPointer || e.Kind != pointer.Press {
+			continue
+		}
+		// Only a press *outside* the card dismisses. The scrim covers the whole
+		// window, so it is an ancestor of every item row and Gio hands it the
+		// press as well — which is why clicking any item used to close the menu
+		// instead of choosing it, and the whole menu was unreachable by mouse.
+		// Testing the geometry is what distinguishes the two; the comment above
+		// about items "claiming the event first" describes an intent Gio does not
+		// implement for sibling-less nested areas.
+		at := image.Pt(int(e.Position.X), int(e.Position.Y))
+		if c.cardBox.Empty() || !(at.X >= c.cardBox.Min.X && at.X < c.cardBox.Max.X &&
+			at.Y >= c.cardBox.Min.Y && at.Y < c.cardBox.Max.Y) {
+			dismissed = true
 		}
 	}
-	return false
+	if dismissed {
+		c.Close()
+	}
+	return dismissed
 }
 
 // ScrimTag is the input tag the shell registers for the dismissal scrim, so the
@@ -162,7 +230,8 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 	rowH := gtx.Dp(unit.Dp(26))
 	padX := gtx.Dp(theme.Sp12)
 	gapX := gtx.Dp(theme.Sp16)
-	h := gtx.Dp(theme.Sp4)
+	padTop := gtx.Dp(theme.Sp4)
+	h := padTop
 	textW := gtx.Dp(maxMenuText)
 	labels := make([]labelOpts, len(c.items))
 	widestLabel, widestShortcut := 0, 0
@@ -199,6 +268,9 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 		at.Y = max(full.Y-h-gtx.Dp(theme.Sp4), 0)
 	}
 
+	c.cardBox = image.Rectangle{Min: at, Max: image.Pt(at.X+w, at.Y+h)}
+	c.rowH, c.padTop = rowH, padTop
+
 	card := op.Offset(at).Push(gtx.Ops)
 	radius := gtx.Dp(theme.Radius)
 	stack := clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, radius).Push(gtx.Ops)
@@ -215,7 +287,7 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 		if it.Disabled {
 			continue // inert: no hit area is registered, so it cannot be clicked
 		}
-		row := op.Offset(image.Pt(0, gtx.Dp(theme.Sp4)+rowH*i)).Push(gtx.Ops)
+		row := op.Offset(image.Pt(0, padTop+rowH*i)).Push(gtx.Ops)
 
 		// Update first, then Layout for the painting — see ConfirmPanel.button
 		// for why the order is load-bearing. Layout registers the hit area;
@@ -224,11 +296,23 @@ func (c *ContextMenu) Layout(gtx layout.Context, mt *material.Theme) layout.Dime
 		gtx.Constraints = layout.Exact(image.Pt(w, rowH))
 		_, clicked := c.click[i].Update(gtx)
 
+		// Hover comes from the Clickable itself. This used to read a c.hover
+		// field that nothing ever assigned: it was initialised to -1 and reset in
+		// two places, and never written. So no row ever highlighted, and the user
+		// had no way to tell which item they were on before clicking a destructive
+		// one.
+		hovered := c.click[i].Hovered()
+		if hovered {
+			c.hover = i
+		} else if c.hover == i {
+			c.hover = -1
+		}
+
 		bg := colorTransparent
 		switch {
 		case c.click[i].Pressed():
 			bg = theme.Border
-		case c.hover == i:
+		case hovered:
 			bg = theme.SurfaceHi
 		}
 		c.click[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
