@@ -443,11 +443,28 @@ func (a *App) handleGridKeys(gtx layout.Context) {
 
 // setSelRow moves the row selection and scrolls it into view. A no-op when the
 // index does not change, so holding an arrow key does not repaint forever.
+// discardPendingIfLeavingRow drops an unfinished row when the selection moves off
+// it. Leaving the row is the user changing their mind, exactly as Revert is, and
+// silently doing it keeps the promise that an unfinished row is never written.
+func (a *App) discardPendingIfLeavingRow(next int) {
+	p := a.state.PendingRow()
+	if p < 0 || next == p {
+		return
+	}
+	if row, ok := a.state.EndInsert(); ok {
+		a.cellCol = -1
+		a.state.SetSelRow(row)
+		a.editorBar.ClearField()
+		a.editDirty = false
+	}
+}
+
 func (a *App) setSelRow(i int) {
 	snap := a.state.Snapshot()
 	if i == snap.SelRow {
 		return
 	}
+	a.discardPendingIfLeavingRow(i)
 	a.state.SetSelRow(i)
 	// Scoping the detail pane to the new row keeps Enter honest after a move.
 	if a.state.Snapshot().ShowDetail {
@@ -463,6 +480,11 @@ func (a *App) setSelRow(i int) {
 func (a *App) setCellCol(i int) {
 	if i == a.cellCol {
 		return
+	}
+	// Moving off a cell of a row being filled in must not lose what was typed
+	// into it, so the value is captured on the way out.
+	if a.state.PendingRow() >= 0 {
+		a.capturePendingCell(a.state.Snapshot())
 	}
 	a.cellCol = i
 	a.grid.EnsureCellVisible(i)
@@ -815,6 +837,7 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 			a.restartStreamGen(gen)
 		},
 		OnSelect: func(i int) {
+			a.discardPendingIfLeavingRow(i)
 			a.state.SetSelRow(i)
 			// Clicking the grid takes the keyboard away from the filter editor,
 			// which only a click could have given it. The focus change itself is
@@ -855,6 +878,17 @@ func (a *App) applyMouseGestures(gtx layout.Context) {
 	}
 	if t, ok := a.grid.TakePendingMenu(); ok {
 		a.openRowMenu(t)
+	}
+	// A row Insert just created is adopted into the field and focused, so the next
+	// keystroke lands in it. Handled here rather than in insertRow for the reason
+	// this whole block runs at the top of the frame: a focus command issued
+	// mid-frame is overtaken.
+	if a.focusNewRow {
+		snap := a.state.Snapshot()
+		if row := a.state.PendingRow(); row >= 0 && row < len(snap.Rows) && a.cellCol >= 0 {
+			a.focusNewRow = false
+			a.editTarget(ui.GridTarget{Row: row, Col: a.cellCol}, snap, gtx)
+		}
 	}
 	// A row an insert just added is adopted into the field and focused, so the
 	// next keystroke goes into it. Waiting for the reloaded rows is the point:

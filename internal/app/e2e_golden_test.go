@@ -96,7 +96,12 @@ func TestGoldenStatusMessage(t *testing.T) {
 	p.releaseFieldToGrid()
 	p.warm()
 
-	p.clickToolbarButton("Insert row")
+	// A rejected filter fragment is the reachable way to make the app report a
+	// reason. Insert used to serve here, but it no longer refuses: it hands the
+	// user a row to fill in rather than attempting a write it knows will fail.
+	p.clickAt(probeSidebarW+60, 50)
+	p.typeIn("nope > 1")
+	p.keyPress(key.NameReturn, 0)
 	p.pump("the refusal", func() bool {
 		return p.app.statusbar.Message() != "" && !p.app.editBusy
 	}, 200)

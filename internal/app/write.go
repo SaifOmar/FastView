@@ -104,6 +104,12 @@ func (a *App) editTarget(t ui.GridTarget, snap Snapshot, gtx layout.Context) {
 // saveFromBar commits the editor bar's field to the database (P5-C4). advance
 // moves the row selection after the reload: 1 to step down, 0 to stay.
 func (a *App) saveFromBar(gtx layout.Context, advance int) {
+	// A row the user is still filling in is written here, and only here. Every
+	// other path in this file addresses rows that already exist.
+	if a.state.PendingRow() >= 0 {
+		a.savePendingInsert(gtx)
+		return
+	}
 	snap := a.state.Snapshot()
 	row, col := a.cellRowCol(snap)
 	if row < 0 {
@@ -157,6 +163,17 @@ func (a *App) saveFromBar(gtx layout.Context, advance int) {
 // revertFromBar discards the unsaved edit by reloading the selected cell's
 // value into the field.
 func (a *App) revertFromBar(gtx layout.Context) {
+	// Discarding an unfinished row is not an edit to undo — nothing was ever
+	// written — so it drops out of the view rather than being restored.
+	if row, ok := a.state.EndInsert(); ok {
+		a.cellCol = -1
+		a.state.SetSelRow(row)
+		a.editorBar.ClearField()
+		a.editorBar.SyncError("")
+		a.editDirty = false
+		a.win.Invalidate()
+		return
+	}
 	snap := a.state.Snapshot()
 	row, col := a.cellRowCol(snap)
 	if row < 0 || col < 0 || col >= len(snap.Rows[row]) {
@@ -235,36 +252,129 @@ func (a *App) insertRow(gtx layout.Context) {
 		a.postMsg(snap.SelNode.Name+" has no single-column primary key, so rows cannot be added", true)
 		return
 	}
+	if _, ok := a.writer(); !ok {
+		a.postMsg(errNoWriter.Error(), true)
+		return
+	}
+
+	// The row is created in the view, not in the database. Writing it here with
+	// NULLs could only ever fail on a NOT NULL column, and then there would be
+	// nothing to type into — which is what this used to do, and why Insert did
+	// nothing on most real tables. The row lands in the table when the user
+	// saves it (see savePendingInsert).
+	row, ok := a.state.BeginInsert(nodeKey(snap.SelNode), cols)
+	if !ok {
+		a.postMsg("finish the row you are already adding first", true)
+		return
+	}
+	_ = row
+
+	// Point the field at the first column that is not the key. The key already
+	// holds a value the database will assign, so landing there would invite the
+	// user to overwrite an identity they never chose.
+	col := 0
+	if pk, ok := db.Editable(snap.SelNode); ok {
+		for i, c := range cols {
+			if c.Name != pk.Name && ui.EditableCell(c) {
+				col = i
+				break
+			}
+		}
+	}
+	a.cellCol = col
+	a.grid.EnsureRowVisible(a.state.PendingRow())
+	a.grid.EnsureCellVisible(col)
+	a.editorBar.SyncError("")
+	a.editorBar.ClearField()
+	a.editDirty = false
+	// The field is focused on the next frame, by applyMouseGestures. Doing it here
+	// would be a focus command issued from inside the toolbar's layout, and those
+	// get overtaken by the input-state snapshots Gio takes for the events already
+	// in flight — which is exactly why a cell click could not focus the field
+	// before that was moved to the top of the frame.
+	a.focusNewRow = true
+	a.win.Invalidate()
+}
+
+// capturePendingCell copies the field's contents into the pending row, under the
+// column the cell cursor is on. Called at every point a value could otherwise be
+// lost — saving, and moving the cursor off the cell — so a row filled in over
+// several columns keeps them all.
+func (a *App) capturePendingCell(snap Snapshot) bool {
+	row := a.state.PendingRow()
+	if row < 0 {
+		return true
+	}
+	col := a.cellCol
+	cols := snap.SelNode.Columns
+	if col < 0 || col >= len(cols) {
+		return true
+	}
+	text := a.editorBar.Value()
+	val, notNull := ui.ParseFieldValue(text, cols[col].Nullable)
+	if notNull {
+		a.editorBar.SyncError(cols[col].Name + " is NOT NULL")
+		a.postMsg(cols[col].Name+" is NOT NULL; NULL is not allowed", true)
+		return false
+	}
+	a.editorBar.SyncError("")
+	a.state.SetPendingValue(cols[col].Name, val)
+	return true
+}
+
+// savePendingInsert writes the row the user filled in. The key is left out of
+// the statement so the database assigns it, and only the columns actually typed
+// are sent: a column the user did not touch is left to the column's default,
+// which is the difference between "add a row" and "add a row of nulls".
+func (a *App) savePendingInsert(gtx layout.Context) {
+	snap := a.state.Snapshot()
+	if !a.capturePendingCell(snap) {
+		return
+	}
+	table := a.state.PendingTable()
+	values := a.state.PendingValues()
 	w, ok := a.writer()
 	if !ok {
 		a.postMsg(errNoWriter.Error(), true)
 		return
 	}
-	// The primary key is left out of the statement entirely. Supplying it as NULL
-	// asks the database for a value it can only refuse on some engines, whereas
-	// omitting it lets SQLite's rowid alias and Postgres' serial default both do
-	// the right thing. Every other column is supplied as NULL so table defaults
-	// do not silently apply and the user fills in what the row needs.
-	pk, _ := db.Editable(snap.SelNode)
-	names := make([]string, 0, len(cols))
-	vals := make([][]byte, 0, len(cols))
-	for _, c := range cols {
-		if pk.Name != "" && c.Name == pk.Name {
-			continue
+
+	// Only typed columns, in table order, so the statement is deterministic.
+	names := make([]string, 0, len(values))
+	vals := make([][]byte, 0, len(values))
+	for _, c := range snap.SelNode.Columns {
+		if v, ok := values[c.Name]; ok {
+			names = append(names, c.Name)
+			vals = append(vals, v)
 		}
-		names = append(names, c.Name)
-		vals = append(vals, nil)
 	}
-	node := snap.SelNode
+	if len(names) == 0 {
+		a.postMsg("type something into the new row before saving", true)
+		return
+	}
+
+	a.editorBar.MarkSynced()
+	a.editDirty = false
 	connID := snap.ConnID
 	a.runWrite("insert", func(ctx context.Context) error {
-		return w.InsertRow(ctx, nodeKey(node), names, vals)
+		return w.InsertRow(ctx, table, names, vals)
 	}, connID, afterEnd, 0)
 }
 
 // deleteSelectedRow asks for confirmation, then deletes. The dialog is what
 // makes a Delete key on a writable connection safe.
 func (a *App) deleteSelectedRow(gtx layout.Context) {
+	// An unfinished row was never written, so there is nothing to delete and
+	// nothing to confirm: asking "delete this row?" about a row the database has
+	// never seen would be a lie.
+	if row, ok := a.state.EndInsert(); ok {
+		a.cellCol = -1
+		a.state.SetSelRow(row)
+		a.editorBar.ClearField()
+		a.editDirty = false
+		a.win.Invalidate()
+		return
+	}
 	snap := a.state.Snapshot()
 	cols := snap.SelNode.Columns
 	if snap.SelRow < 0 || snap.SelRow >= len(snap.Rows) {

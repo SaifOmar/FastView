@@ -654,6 +654,21 @@ func (p *probe) cellText(row, col int) string {
 	return string(sn.Rows[row][col])
 }
 
+// state is the app's state, for assertions about it directly.
+func (p *probe) state() *State { return &p.app.state }
+
+// pumpFieldFocused renders until the editor bar's field holds focus. The one
+// condition worth pumping on for anything that opens an edit: the focus command
+// is issued on the frame *after* the click that asked for it, so a test that
+// pumps on some already-true condition would render nothing and then find the
+// field unfocused.
+func (p *probe) pumpFieldFocused(what string) {
+	p.t.Helper()
+	p.pump(what, func() bool {
+		return p.gtx.Focused(p.app.editorBar.EditorTag())
+	}, 200)
+}
+
 // connectNoSelection connects the App to the fake catalog without selecting a
 // table, for the paths that must behave when nothing is chosen.
 func (p *probe) connectNoSelection() {

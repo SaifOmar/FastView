@@ -60,6 +60,11 @@ func (s *Statusbar) ShowMessage(now time.Time, msg string, isErr bool) {
 // stale progress message cannot linger over the result.
 func (s *Statusbar) ClearMessage() { s.msg = "" }
 
+// MessageIsSuccess reports whether the current message is a non-error notice.
+// The headless tests use it to tell "the write worked" from "the write was
+// refused", which Message's text alone does not say reliably.
+func (s *Statusbar) MessageIsSuccess() bool { return s.msg != "" && !s.msgIsErr }
+
 // Message is the text currently shown, for the headless end-to-end tests. An
 // action that refuses to do something always says why on the status bar, so this
 // is how a test tells "the button did nothing" apart from "the button worked and

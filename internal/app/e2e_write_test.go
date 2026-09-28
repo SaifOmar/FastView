@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -124,74 +123,170 @@ func TestDeletingARowRemovesIt(t *testing.T) {
 	}
 }
 
-// TestInsertAddsARowAndLetsYouTypeIntoIt covers the third write path end to end:
-// Insert, then the new row is selected, empty and focused, so the user can
-// type straight into it. An Insert button that adds a row nobody can then fill in
-// is half a feature.
-func TestInsertAddsARowAndLetsYouTypeIntoIt(t *testing.T) {
-	p := newProbeWithFake(t, probeW, probeH)
-	// "notes" is the one fake table with no NOT NULL column but its key, so a row
-	// can be inserted with nothing supplied.
-	p.clickSidebarRow("notes")
-	p.pump("notes to load", func() bool { return p.snap().SelKey == "notes" }, 200)
-	before := len(p.snap().Rows)
-
-	p.clickToolbarButton("Insert row")
-	p.pump("the new row", func() bool { return len(p.snap().Rows) == before+1 }, 400)
-
-	if got := len(p.snap().Rows); got != before+1 {
-		t.Fatalf("after Insert the table has %d rows, want %d", got, before+1)
-	}
-	if got := p.snap().SelRow; got != before {
-		t.Errorf("the new row is at index %d, want %d — the user would have to hunt for it", got, before)
-	}
-	if got := p.app.editorBar.Value(); got != "" {
-		t.Errorf("the field shows %q for a freshly inserted row, want it empty", got)
-	}
-
-	// And it has to be typeable, which is the part a row-count assertion misses.
-	p.typeIn("hello")
-	if got := p.app.editorBar.Value(); got != "hello" {
-		t.Errorf("typing into the new row produced %q, want %q — the field is not focused after Insert", got, "hello")
-	}
-	p.clickEditorBarButton("Save")
-	p.pump("the insert to be persisted", func() bool { return p.gridContains("hello") }, 400)
-
-	if !p.gridContains("hello") {
-		t.Error("the typed value never came back in the grid — the insert was not saved")
-	}
-}
-
-// TestInsertIntoATableThatRefusesItSaysWhy covers the other half. SQL cannot
-// invent a value for a NOT NULL column, so an insert into such a table has to
-// fail — but it has to say which column blocks it, and it must not leave a
-// half-made row behind. A silent no-op here is the bug this pins down.
+// TestInsertAddsARowAndLetsYouTypeIntoIt is the third write path, end to end,
+// on a table the old implementation could never insert into.
 //
-// It also pins that the refusal is *visible*: the message has to reach the screen,
-// not just the struct, and it has to name the column rather than just say
-// "failed". The visibility half is not pedantry — the status bar was painting at
-// zero alpha for every message the app reports, and a test on the string alone
-// could not tell.
-func TestInsertIntoATableThatRefusesItSaysWhy(t *testing.T) {
+// Insert used to write the row immediately with NULLs for every column, which
+// fails on any NOT NULL column — and then there is no row to type into, so the
+// button did nothing on most real tables. Now the row appears in the view, the
+// field takes focus, and the row reaches the database when the user saves it.
+// "users" has a NOT NULL name, so this is the case that used to be impossible.
+func TestInsertAddsARowAndLetsYouTypeIntoIt(t *testing.T) {
 	p := newProbeWithFake(t, probeW, probeH)
 	p.clickSidebarRow("users")
 	p.pump("users to load", func() bool { return p.snap().SelKey == "users" }, 200)
 	before := len(p.snap().Rows)
 
-	msg := p.assertMessageVisible("a refused insert", func() {
-		p.clickToolbarButton("Insert row")
-	})
+	p.clickToolbarButton("Insert row")
+	p.pump("the new row to appear", func() bool { return p.state().PendingRow() >= 0 }, 200)
+	p.pumpFieldFocused("the new row's field to take focus")
 
-	if got := len(p.snap().Rows); got != before {
-		t.Errorf("a refused insert still changed the row count to %d, want %d", got, before)
+	if got := len(p.snap().Rows); got != before+1 {
+		t.Fatalf("after Insert the view has %d rows, want %d — the row should appear immediately", got, before+1)
 	}
-	if strings.Contains(msg, "insert…") {
-		t.Errorf("the reported message is still the busy indicator %q, not the refusal", msg)
+	if got := p.snap().SelRow; got != before {
+		t.Errorf("the new row is at index %d, want %d — the user would have to hunt for it", got, before)
 	}
-	// The message has to name the column, not just say "failed".
-	if !contains(msg, "name") {
-		t.Errorf("the refusal %q does not name the NOT NULL column that blocks it", msg)
+	// It must be typeable straight away — that is the whole point of the bar.
+	p.typeIn("a brand new user")
+	if got := p.app.editorBar.Value(); got != "a brand new user" {
+		t.Errorf("typing produced %q, want the text to land in the new row's field", got)
+	}
+
+	p.clickEditorBarButton("Save")
+	// Two waits, in order, because either alone is satisfied too early. The typed
+	// value is mirrored into the pending row so the grid shows what was entered,
+	// so "the grid contains it" is true before the write. And the pending row is
+	// dropped when the reload is *issued*, which is before the pages that carry
+	// the new row arrive. Only the pair means "written and reloaded".
+	p.pump("the write to be accepted", func() bool { return p.state().PendingRow() < 0 }, 400)
+	p.pump("the reloaded grid to show the row", func() bool { return p.gridContains("a brand new user") }, 600)
+
+	if p.state().PendingRow() >= 0 {
+		t.Error("the row is still pending after Save")
+	}
+	if !p.app.statusbar.MessageIsSuccess() {
+		t.Errorf("the insert reported %q, which is not a success", p.app.statusbar.Message())
 	}
 }
 
-func contains(s, sub string) bool { return strings.Contains(s, sub) }
+// TestInsertWritesNothingUntilSaved is the promise that makes the previous test
+// safe: a row the user has not saved is not in the database. Abandoning it must
+// leave no trace, which is the property that lets the app show an un-written row
+// at all.
+func TestInsertWritesNothingUntilSaved(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.clickSidebarRow("users")
+	p.pump("users to load", func() bool { return p.snap().SelKey == "users" }, 200)
+	before := len(p.snap().Rows)
+
+	p.clickToolbarButton("Insert row")
+	p.pump("the new row", func() bool { return p.state().PendingRow() >= 0 }, 200)
+	p.pumpFieldFocused("the new row's field to take focus")
+	p.typeIn("never saved")
+
+	// Walk away by switching table. The unfinished row must go with us.
+	p.clickSidebarRow("orders")
+	p.pump("orders to load", func() bool { return p.snap().SelKey == "orders" }, 400)
+
+	if p.state().PendingRow() >= 0 {
+		t.Error("a row is still pending after switching tables — an unfinished row would be written behind the user's back")
+	}
+	if len(p.snap().Rows) == before+1 && p.gridContains("never saved") {
+		t.Error("the abandoned row is still in the view")
+	}
+
+	// Come back and be sure it was never written.
+	p.clickSidebarRow("users")
+	p.pump("users again", func() bool { return p.snap().SelKey == "users" }, 400)
+	if p.gridContains("never saved") {
+		t.Error("an abandoned row reached the database")
+	}
+}
+
+// TestRevertDiscardsAnUnfinishedRow covers the other way to abandon one.
+func TestRevertDiscardsAnUnfinishedRow(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.clickSidebarRow("users")
+	p.pump("users to load", func() bool { return p.snap().SelKey == "users" }, 200)
+	before := len(p.snap().Rows)
+
+	p.clickToolbarButton("Insert row")
+	p.pump("the new row", func() bool { return p.state().PendingRow() >= 0 }, 200)
+	p.pumpFieldFocused("the new row's field to take focus")
+	p.typeIn("discard me")
+	p.clickEditorBarButton("Revert")
+	p.pump("the row to be discarded", func() bool { return p.state().PendingRow() < 0 }, 200)
+
+	if got := len(p.snap().Rows); got != before {
+		t.Errorf("after Revert the view has %d rows, want the original %d", got, before)
+	}
+	if p.gridContains("discard me") {
+		t.Error("Revert left the discarded value in the view")
+	}
+}
+
+// TestDeletingAnUnfinishedRowDoesNotAsk covers the confirm dialog. A row the
+// database has never seen cannot be deleted, so asking "delete this row?" would
+// be a lie about what the button will do.
+func TestDeletingAnUnfinishedRowDoesNotAsk(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.clickSidebarRow("users")
+	p.pump("users to load", func() bool { return p.snap().SelKey == "users" }, 200)
+	before := len(p.snap().Rows)
+
+	p.clickToolbarButton("Insert row")
+	p.pump("the new row", func() bool { return p.state().PendingRow() >= 0 }, 200)
+	p.pumpFieldFocused("the new row's field to take focus")
+	p.clickEditorBarButton("Delete")
+	p.frame()
+
+	if p.app.confirm.Open() {
+		t.Error("Delete on an unfinished row asked for confirmation — nothing was written, so there is nothing to confirm")
+	}
+	if p.state().PendingRow() >= 0 {
+		t.Error("Delete on an unfinished row left it in the view")
+	}
+	if got := len(p.snap().Rows); got != before {
+		t.Errorf("after discarding the unfinished row the view has %d rows, want %d", got, before)
+	}
+}
+
+// TestAnEmptyNewRowOffersNoSave pins the actual contract for an untouched new
+// row: there is nothing to write, so the bar must not offer to write it. An
+// earlier draft of this tested a "type something first" refusal, but that path is
+// unreachable — Save is disabled while the field is clean, so the guard can only
+// fire if every typed column turned out to be unwritable. The guard stays as a
+// backstop; this pins what the user sees.
+func TestAnEmptyNewRowOffersNoSave(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.clickSidebarRow("users")
+	p.pump("users to load", func() bool { return p.snap().SelKey == "users" }, 200)
+	before := len(p.snap().Rows)
+
+	p.clickToolbarButton("Insert row")
+	p.pump("the new row", func() bool { return p.state().PendingRow() >= 0 }, 200)
+	p.pumpFieldFocused("the new row's field to take focus")
+
+	if p.app.editorBar.Dirty() {
+		t.Error("a brand new row reads as dirty, so Save would be armed to write nothing")
+	}
+	save, ok := p.app.editorBar.ButtonBoxes()["Save"]
+	if !ok {
+		t.Fatal("the bar recorded no Save button")
+	}
+	if save.Empty() {
+		t.Error("the Save button has no position, so the bar's layout is wrong")
+	}
+	// Clicking it must be a no-op: the row stays pending and un-written.
+	p.clickEditorBarButton("Save")
+	for i := 0; i < 10; i++ {
+		p.frame()
+	}
+	if p.state().PendingRow() < 0 {
+		t.Error("clicking Save with an empty field wrote the row anyway")
+	}
+	if got := len(p.snap().Rows); got != before+1 {
+		t.Errorf("the view has %d rows, want %d — the row should still be there, pending", got, before+1)
+	}
+}

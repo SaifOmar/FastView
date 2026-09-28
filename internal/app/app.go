@@ -82,6 +82,12 @@ type App struct {
 	// the reloaded stream lands: 1 for Enter, -1 for Shift+Tab.
 	pendingAdvance int
 
+	// focusNewRow asks applyMouseGestures to point the field at the pending row
+	// on the next frame. It cannot be done inline: insertRow runs during the
+	// toolbar's layout, and a focus command issued mid-frame is overtaken by the
+	// input-state snapshots Gio takes for the events already in flight.
+	focusNewRow bool
+
 	// editNewRow asks for the row a write just added to be adopted into the
 	// editor bar and focused, once its rows have arrived. Inserting a row nobody
 	// can then type into is half a feature, and the field does not take focus by
@@ -271,6 +277,12 @@ func (a *App) loadPages(node db.Node, sortCol string, dir db.SortDir, filter, co
 	key := db.CacheKey{ConnID: connID, Table: nodeKey(node), SortCol: sortCol, SortDir: dir, Filter: filter}
 	a.Go(func(ctx context.Context) {
 		for p := 0; p < maxPages; p++ {
+			// A row the user is filling in lives at the end of the loaded set, so
+			// paging would slide it up as pages landed underneath. Paging resumes
+			// when the row is written or discarded.
+			if a.state.PendingRow() >= 0 {
+				return
+			}
 			t0 := time.Now()
 			pg, err := a.cache.Get(ctx, key, p)
 			ms := time.Since(t0).Milliseconds()
