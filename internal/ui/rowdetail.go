@@ -19,14 +19,32 @@ import (
 )
 
 // DetailHeaderText builds the pane header, e.g. "row #5 · users".
+// LastCells is what the pane was last given, and LastIndex the row number it was
+// told to quote. Exported for the headless end-to-end tests: the pane is a
+// drawing, so "is it showing the row the selection is on" is otherwise only
+// answerable by reading the grid — which by definition has not moved.
+func (d *RowDetail) LastCells() [][]byte { return d.lastCells }
+
+// LastIndex is the row number the pane last quoted; negative means it quoted
+// none, because the absolute number was not knowable.
+func (d *RowDetail) LastIndex() int { return d.lastIndex }
+
+// DetailHeaderText is the pane's title. rowIndex is the row's position in the
+// whole table, or negative when that is not knowable — the loaded set is a
+// prefix of a paged, sorted and filtered stream, so a position within it is not
+// a position in the table. A negative index drops the number rather than
+// printing one that reads as authoritative and is not.
 func DetailHeaderText(table string, rowIndex int) string {
+	if rowIndex < 0 {
+		return table
+	}
 	return fmt.Sprintf("row #%d · %s", rowIndex+1, table)
 }
 
 // RowDetailProps feeds the pane for the current frame.
 type RowDetailProps struct {
 	Table    string
-	RowIndex int // 0-based within table; displayed as #N+1
+	RowIndex int // 0-based within the table; negative = not knowable
 	Columns  []db.Column
 	// Cells carries the row's values. A nil entry is SQL NULL and a
 	// zero-length non-nil entry is the empty string — the pane must not
@@ -42,6 +60,11 @@ type RowDetail struct {
 	closeTag   struct{}
 	closeHover bool
 	hoverKey   int
+
+	// lastCells and lastIndex record what the pane was given, for the headless
+	// tests. See LastCells.
+	lastCells [][]byte
+	lastIndex int
 }
 
 func NewRowDetail() *RowDetail {
@@ -49,6 +72,7 @@ func NewRowDetail() *RowDetail {
 }
 
 func (d *RowDetail) Layout(gtx layout.Context, mt *material.Theme, p RowDetailProps) layout.Dimensions {
+	d.lastCells, d.lastIndex = p.Cells, p.RowIndex
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return d.header(gtx, mt, p)

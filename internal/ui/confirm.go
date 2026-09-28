@@ -116,21 +116,22 @@ func (c *ConfirmPanel) HandleKeys(gtx layout.Context) bool {
 			c.dismiss(gtx, false)
 		}
 	}
-	// Tab / Shift+Tab move between the two buttons rather than cycling zones.
-	for _, back := range []bool{false, true} {
-		f := key.Filter{Name: key.NameTab}
-		if back {
-			f.Optional = key.ModShift
+	// Tab and Shift+Tab move between the two buttons rather than cycling zones.
+	//
+	// One filter with Shift optional, then toggle. As two filters it was worse
+	// than merely redundant: a plain Tab matched both, so the second pass won and
+	// focus landed on Confirm — the destructive button — from a single Tab. The
+	// old assignment `focusConfirm = back` had the same effect, pointing
+	// Shift+Tab at Confirm and plain Tab at Cancel, which is backwards for a
+	// dialog that starts on Cancel precisely so a reflexive keypress is safe.
+	for {
+		ev, ok := gtx.Event(key.Filter{Name: key.NameTab, Optional: key.ModShift})
+		if !ok {
+			break
 		}
-		for {
-			ev, ok := gtx.Event(f)
-			if !ok {
-				break
-			}
-			if e, isKey := ev.(key.Event); isKey && e.State == key.Press {
-				consumed = true
-				c.focusConfirm = back
-			}
+		if e, isKey := ev.(key.Event); isKey && e.State == key.Press {
+			consumed = true
+			c.focusConfirm = !c.focusConfirm
 		}
 	}
 	return consumed

@@ -2,6 +2,8 @@ package app
 
 import (
 	"testing"
+
+	"gioui.org/io/key"
 )
 
 // TestEditingACellWritesItBack is the central promise of the whole write
@@ -288,5 +290,69 @@ func TestAnEmptyNewRowOffersNoSave(t *testing.T) {
 	}
 	if got := len(p.snap().Rows); got != before+1 {
 		t.Errorf("the view has %d rows, want %d — the row should still be there, pending", got, before+1)
+	}
+}
+
+// TestTheConfirmDialogStartsOnCancelAndTabsAway is the destructive-safety check.
+// The dialog deliberately opens focused on Cancel, so a reflexive Enter is safe.
+// A single Tab used to land on Confirm instead: the two Tab filters both matched
+// a plain Tab, so the second pass won and set focus to the destructive button —
+// and the old assignment pointed Shift+Tab at Confirm as well, backwards for a
+// two-button pair.
+func TestTheConfirmDialogStartsOnCancelAndTabsAway(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.clickAt(gridColX(0), gridRowY(0))
+	p.clickEditorBarButton("Delete")
+	p.frame()
+	if !p.app.confirm.Open() {
+		t.Fatal("the dialog did not open")
+	}
+	if p.app.confirm.FocusConfirm() {
+		t.Error("the dialog opened with Confirm focused; the safe default is Cancel")
+	}
+
+	// One Tab, unmodified, must move to the other button — and to Confirm only
+	// because the user asked to move there.
+	p.keyPress(key.NameTab, 0)
+	if !p.app.confirm.FocusConfirm() {
+		t.Error("a plain Tab did not move focus off Cancel")
+	}
+	// And it must still be open: Tab is not a dismissal.
+	if !p.app.confirm.Open() {
+		t.Error("Tab closed the dialog instead of moving within it")
+	}
+	// Tab again returns to Cancel.
+	p.keyPress(key.NameTab, 0)
+	if p.app.confirm.FocusConfirm() {
+		t.Error("a second Tab did not move focus back to Cancel")
+	}
+	// Shift+Tab behaves the same way in a two-element pair: it moves, it does not
+	// jump to the destructive action.
+	p.keyPress(key.NameTab, key.ModShift)
+	if !p.app.confirm.FocusConfirm() {
+		t.Error("Shift+Tab did not move focus; it must toggle, not point at Confirm")
+	}
+}
+
+// TestEscapeCancelsTheDelete covers the other key the dialog owns, which nothing
+// exercised: every other delete test used the mouse.
+func TestEscapeCancelsTheDelete(t *testing.T) {
+	p := newProbeWithFake(t, probeW, probeH)
+	p.clickAt(gridColX(0), gridRowY(0))
+	rows := len(p.snap().Rows)
+
+	p.clickEditorBarButton("Delete")
+	p.frame()
+	if !p.app.confirm.Open() {
+		t.Fatal("the dialog did not open")
+	}
+	p.keyPress(key.NameEscape, 0)
+	p.frame()
+
+	if p.app.confirm.Open() {
+		t.Error("Escape did not close the dialog")
+	}
+	if got := len(p.snap().Rows); got != rows {
+		t.Errorf("Escape deleted a row anyway: %d rows, want %d", got, rows)
 	}
 }

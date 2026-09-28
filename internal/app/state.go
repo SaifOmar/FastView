@@ -33,6 +33,12 @@ type Snapshot struct {
 	LastMS     int64
 	SelRow     int // index within Rows, -1 = none
 	ShowDetail bool
+	// RowsLoaded and RowsTotal say whether Rows is the whole table. The row
+	// detail pane needs this before it will quote an absolute row number: the
+	// loaded set is a prefix of a paged, sorted and filtered stream, so SelRow
+	// is otherwise a position in the result set and not in the table.
+	RowsLoaded bool
+	RowsTotal  int
 }
 
 // State is FastView's shared application state. Safe for concurrent use:
@@ -55,6 +61,7 @@ type State struct {
 	loading    bool
 	loadErr    string
 	lastMS     int64
+	rowsTotal  int // known total once a stream has finished paging
 	gen        int
 	cancel     context.CancelFunc
 	selRow     int
@@ -112,6 +119,8 @@ func (s *State) Snapshot() Snapshot {
 		LastMS:     s.lastMS,
 		SelRow:     s.selRow,
 		ShowDetail: s.showDetail,
+		RowsLoaded: s.loading == false && s.rowsTotal > 0,
+		RowsTotal:  s.rowsTotal,
 	}
 }
 
@@ -230,6 +239,9 @@ func (s *State) AppendPage(gen int, rows [][][]byte, ms int64, final bool) {
 	s.lastMS = ms
 	if final {
 		s.loading = false
+		// A finished stream is the whole table, so the total is now known and an
+		// absolute row number becomes truthful.
+		s.rowsTotal = len(merged)
 		// A write-triggered reload re-establishes the selection here, once the
 		// full extent of the stream is known (see applyPendingSelectLocked).
 		s.applyPendingSelectLocked(len(merged))
@@ -261,6 +273,7 @@ func (s *State) ToggleDetail() {
 
 // resetStreamLocked clears stream data and opens a new generation.
 func (s *State) resetStreamLocked() {
+	s.rowsTotal = 0
 	// An unfinished row goes with the stream. Switching table, sorting or
 	// filtering is the user moving on, and an unfinished row must never be
 	// written behind their back.

@@ -430,11 +430,22 @@ func (a *App) handleGridKeys(gtx layout.Context) {
 	// The Insert key is not a named key in Gio at all, so Ctrl+I is the
 	// binding — the one chord that reaches the same intent on every layout.
 	case a.pressed(gtx, key.Filter{Name: "I", Required: key.ModShortcut}):
+		if a.editBusy {
+			// A write is in flight. The bar's Save and Delete grey out for this
+			// reason; the keys were not gated, so a second write could be queued
+			// behind the first and the two would race for the reload.
+			a.postMsg("wait for the current write to finish", true)
+			break
+		}
 		a.insertRow(gtx)
 	// NameDeleteForward is the forward Delete key (not Backspace), which is
 	// what "delete this row" should mean. Backspace keeps its text-editing role
 	// inside the inline editor.
 	case a.pressed(gtx, key.Filter{Name: key.NameDeleteForward}):
+		if a.editBusy {
+			a.postMsg("wait for the current write to finish", true)
+			break
+		}
 		a.deleteSelectedRow(gtx)
 	case a.pressed(gtx, key.Filter{Name: key.NameReturn}),
 		a.pressed(gtx, key.Filter{Name: key.NameEnter}):
@@ -489,10 +500,10 @@ func (a *App) setSelRow(i int) {
 	}
 	a.discardPendingIfLeavingRow(i)
 	a.state.SetSelRow(i)
-	// Scoping the detail pane to the new row keeps Enter honest after a move.
-	if a.state.Snapshot().ShowDetail {
-		a.state.ToggleDetail()
-	}
+	// The detail pane is left open and follows the selection: layoutDetail reads
+	// the selected row every frame, so it already tracks a move. Closing it was
+	// the only thing that happened, which meant the one gesture a user reaches
+	// for to look at the next row destroyed the pane.
 	a.grid.EnsureRowVisible(i)
 	a.win.Invalidate()
 }
@@ -988,7 +999,7 @@ func (a *App) layoutDetail(gtx layout.Context) layout.Dimensions {
 
 	return a.detail.Layout(gtx, a.th, ui.RowDetailProps{
 		Table:    snap.SelNode.Name,
-		RowIndex: absoluteRowIndex(snap),
+		RowIndex: a.detailRowNumber(snap),
 		Columns:  snap.SelNode.Columns,
 		Cells:    row,
 		OnClose: func() {
@@ -1042,7 +1053,21 @@ func selOrEmpty(snap Snapshot) string {
 	return ""
 }
 
-func absoluteRowIndex(snap Snapshot) int { return snap.SelRow }
+// detailRowNumber is the row's position in the *table*, or 0 when that is not
+// knowable.
+//
+// The loaded set is a prefix of a paged, optionally sorted and filtered stream, so
+// SelRow is not the row's place in the table: on a sorted or filtered table
+// "row #501" was simply wrong, and wrong in a way that looked authoritative.
+// The app only knows the absolute number once the whole table is loaded, so that
+// is the only case in which it claims one; otherwise it says how far into the
+// result set the user is, which is true.
+func (a *App) detailRowNumber(snap Snapshot) int {
+	if snap.RowsLoaded && len(snap.Rows) == snap.RowsTotal {
+		return snap.SelRow
+	}
+	return -1
+}
 
 // humanCount renders 1234567 as "1,234,567".
 func humanCount(n int64) string {
