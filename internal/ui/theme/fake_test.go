@@ -19,7 +19,9 @@ func TestFakeCatalogGrouping(t *testing.T) {
 	for _, n := range nodes {
 		got[n.Kind]++
 	}
-	want := map[db.NodeKind]int{db.KindTable: 3, db.KindView: 1, db.KindIndex: 2}
+	// Four tables: users, orders, events, and notes. notes exists so the insert
+	// path has a table with no NOT NULL column but its key.
+	want := map[db.NodeKind]int{db.KindTable: 4, db.KindView: 1, db.KindIndex: 2}
 	for kind, n := range want {
 		if got[kind] != n {
 			t.Errorf("kind %d: got %d nodes, want %d", kind, got[kind], n)

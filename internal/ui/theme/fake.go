@@ -72,6 +72,13 @@ func NewFakeConn(rowsPerTable int) *FakeConn {
 	t(db.KindTable, "events",
 		pk("id"), col("kind", "TEXT"), null("payload", "TEXT"), col("ts", "INTEGER"),
 	)
+	// "notes" has no NOT NULL column other than its key, so a row can be inserted
+	// into it with nothing but the key's default. The other tables deliberately
+	// have NOT NULL columns, so an insert into them is expected to be refused —
+	// which is what lets the tests cover both halves of the insert path.
+	t(db.KindTable, "notes",
+		pk("id"), null("body", "TEXT"), null("tag", "TEXT"),
+	)
 	t(db.KindView, "v_recent_orders",
 		col("id", "INTEGER"), col("user_id", "INTEGER"), col("product", "TEXT"),
 	)
@@ -445,7 +452,11 @@ func (f *FakeConn) InsertRow(ctx context.Context, table string, cols []string, v
 		if err != nil {
 			return fmt.Errorf("fake insert: %w", err)
 		}
-		if !t.cols[ci].Nullable && vals[i] == nil {
+		// A NULL for the primary key is not a constraint violation: on SQLite an
+		// INTEGER PRIMARY KEY is a rowid alias and NULL assigns the next one, and
+		// on Postgres the equivalent is letting the serial default fire. Only a
+		// NOT NULL column the user has to supply blocks the insert.
+		if !t.cols[ci].Nullable && !t.cols[ci].IsPK && vals[i] == nil {
 			return fmt.Errorf("fake insert: %s is NOT NULL", t.cols[ci].Name)
 		}
 		supplied[ci] = true

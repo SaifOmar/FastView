@@ -47,6 +47,11 @@ type ConfirmPanel struct {
 	confirmHover bool
 	cancelHover  bool
 
+	// hoverBtn is "confirm", "cancel" or "" — the button under the pointer this
+	// frame. Read by HoveredButton, which exists for the headless end-to-end
+	// tests so they can aim at a button by name.
+	hoverBtn string
+
 	// focusConfirm is which button Enter/Space acts on. It starts on cancel:
 	// a destructive action should not be the default the user can fire by
 	// reflex.
@@ -71,6 +76,13 @@ func (c *ConfirmPanel) Hide() { c.shown = false }
 // Open reports whether the dialog is currently up. The shell consults this to
 // decide whether keys belong to the grid or to the dialog.
 func (c *ConfirmPanel) Open() bool { return c.shown }
+
+// HoveredButton names the dialog button the pointer is over, or "". Exported for
+// the headless end-to-end tests, which need to click Confirm and Cancel by name:
+// the pair is laid out from the card's right edge with token-derived offsets, so
+// a hardcoded pixel would break on any spacing change, and hover is free of side
+// effects, so scanning for it is safe.
+func (c *ConfirmPanel) HoveredButton() string { return c.hoverBtn }
 
 // FocusConfirm reports which button Enter currently activates.
 func (c *ConfirmPanel) FocusConfirm() bool { return c.focusConfirm }
@@ -200,8 +212,12 @@ func (c *ConfirmPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dim
 	// Cancel sits left, confirm right: the safe option is the one under the
 	// reading-order start of the pair.
 	rowY := cardH - btnH - pad
+	c.hoverBtn = "" // reset per frame, so a pointer that left reports no button
 	cancelOff := op.Offset(image.Pt(w-2*pad-2*btnW-gtx.Dp(theme.Sp8), rowY)).Push(gtx.Ops)
 	cancelClicked := c.button(gtx, mt, &c.cancel, cancelLabel, btnW, btnH, !c.focusConfirm, false)
+	if c.cancel.Hovered() {
+		c.hoverBtn = "cancel"
+	}
 	cancelOff.Pop()
 	if cancelClicked {
 		c.dismiss(gtx, false)
@@ -210,6 +226,9 @@ func (c *ConfirmPanel) Layout(gtx layout.Context, mt *material.Theme) layout.Dim
 
 	confirmOff := op.Offset(image.Pt(w-pad-btnW, rowY)).Push(gtx.Ops)
 	confirmClicked := c.button(gtx, mt, &c.confirm, confirmLabel, btnW, btnH, c.focusConfirm, p.Destructive)
+	if c.confirm.Hovered() {
+		c.hoverBtn = "confirm"
+	}
 	confirmOff.Pop()
 	if confirmClicked {
 		c.dismiss(gtx, true)

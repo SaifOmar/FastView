@@ -60,6 +60,12 @@ type App struct {
 	errPanel  *ui.ErrorPanel
 	confirm   *ui.ConfirmPanel
 	menu      *ui.ContextMenu
+
+	// hoverToolbar is the label of the toolbar button the pointer is over this
+	// frame, "" for none. Read by HoveredToolbarButton, which exists for the
+	// headless end-to-end tests so they can click a button by name.
+	hoverToolbar string
+
 	// editorBar is the always-visible cell editor at the foot of the grid
 	// (P5-C4): an input field plus Save / Revert / Delete for the selected row.
 	editorBar *ui.EditorBar
@@ -75,6 +81,12 @@ type App struct {
 	// pendingAdvance is the row-selection nudge a committed edit applies once
 	// the reloaded stream lands: 1 for Enter, -1 for Shift+Tab.
 	pendingAdvance int
+
+	// editNewRow asks for the row a write just added to be adopted into the
+	// editor bar and focused, once its rows have arrived. Inserting a row nobody
+	// can then type into is half a feature, and the field does not take focus by
+	// itself the way a click on a cell does.
+	editNewRow bool
 
 	openArg string
 }

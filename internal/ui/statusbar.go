@@ -55,6 +55,12 @@ func (s *Statusbar) ShowMessage(msg string, isErr bool) {
 // stale progress message cannot linger over the result.
 func (s *Statusbar) ClearMessage() { s.msg = "" }
 
+// Message is the text currently shown, for the headless end-to-end tests. An
+// action that refuses to do something always says why on the status bar, so this
+// is how a test tells "the button did nothing" apart from "the button worked and
+// reported a reason".
+func (s *Statusbar) Message() string { return s.msg }
+
 // messageAlpha returns the current opacity of the transient message:
 // 1 while held, then linear fade to 0 over messageFade (ui.md §6).
 func (s *Statusbar) messageAlpha(now time.Time) float64 {

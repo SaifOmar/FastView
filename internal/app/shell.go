@@ -38,6 +38,16 @@ type shellWidgets struct {
 var toolbarButtons = []string{"open", "export", "refresh", "info", "insert", "delete"}
 
 func (a *App) layoutShell(gtx layout.Context) layout.Dimensions {
+	// Mouse gestures are applied at the top of the frame, before anything reads
+	// input. They used to be applied just after the grid's layout, and that made
+	// the field unfocusable: a key.FocusCmd issued mid-frame is overtaken by the
+	// events already being delivered, because Gio snapshots the input state for
+	// each of them and the last snapshot wins (io/input/router.go:326). A click
+	// therefore loaded the value into the bar and left it unable to receive a
+	// keystroke. Issuing the focus change before the frame's events are read is
+	// what the keyboard paths already do, and it is the only ordering that
+	// sticks.
+	a.applyMouseGestures(gtx)
 	a.handleKeys(gtx)
 	snap := a.state.Snapshot()
 	if snap.View == viewConnect || !snap.Connected {
@@ -522,8 +532,15 @@ func (a *App) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		a.activateToolbar(gtx, i)
 	}
 
+	// Reset per frame: hoverToolbar is read by the headless tests, and a value
+	// carried over from last frame would report a button as still hovered after
+	// the pointer had left it.
+	a.hoverToolbar = ""
 	btn := func(c *widget.Clickable, label string, enabled, focused bool) layout.Widget {
 		return func(gtx layout.Context) layout.Dimensions {
+			if c.Hovered() {
+				a.hoverToolbar = label
+			}
 			h := gtx.Dp(unit.Dp(28))
 			gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
 			bg := theme.SurfaceHi
@@ -752,21 +769,39 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 		},
 		OnSelect: func(i int) {
 			a.state.SetSelRow(i)
-			// Clicking the grid hands keyboard control back from the filter
-			// editor, which only a click could take.
+			// Clicking the grid takes the keyboard away from the filter editor,
+			// which only a click could have given it. The focus change itself is
+			// made below, not here: two FocusCmds in one frame do not compose —
+			// Gio defers the second and the first wins, so a field that was
+			// meant to take focus lost it again and the user could click a cell
+			// and find that typing went nowhere.
 			a.zone = zoneGrid
-			gtx.Execute(key.FocusCmd{Tag: nil})
 			a.win.Invalidate()
 		},
 	})
-	// Mouse gestures are applied after layout, because starting an edit needs a
-	// layout.Context to hand Gio the focus command, and the layout is the only
-	// place one exists (P5-C3).
+	return dims
+}
+
+// applyMouseGestures consumes the one-shot requests the grid's pointer handling
+// recorded during the previous frame's layout, and needs a layout.Context because
+// starting an edit has to hand Gio a focus command (P5-C3).
+func (a *App) applyMouseGestures(gtx layout.Context) {
+	snap := a.state.Snapshot()
 	// A single click moves the cell cursor and loads that cell into the bar,
 	// unless the user has unsaved changes — re-pointing the field mid-edit
 	// would silently throw the edit away.
-	if t, ok := a.grid.TakePendingCursor(); ok && !a.editorBar.Dirty() {
-		a.editTarget(t, snap, gtx)
+	if t, ok := a.grid.TakePendingCursor(); ok {
+		if a.editorBar.Dirty() {
+			// An unsaved edit keeps the field pointed where it is, but the
+			// click still means the grid has the keyboard, so the arrow keys
+			// move the selection instead of being typed into a stale value.
+			gtx.Execute(key.FocusCmd{Tag: nil})
+		} else {
+			// The click adopts the cell into the field and focuses it, so the
+			// user can just type. This is the whole point of the always-visible
+			// bar: there is no separate "start editing" step.
+			a.editTarget(t, snap, gtx)
+		}
 	}
 	if t, ok := a.grid.TakePendingEdit(); ok {
 		a.editTarget(t, snap, gtx)
@@ -774,7 +809,29 @@ func (a *App) layoutGrid(gtx layout.Context, snap Snapshot) layout.Dimensions {
 	if t, ok := a.grid.TakePendingMenu(); ok {
 		a.openRowMenu(t)
 	}
-	return dims
+	// A row an insert just added is adopted into the field and focused, so the
+	// next keystroke goes into it. Waiting for the reloaded rows is the point:
+	// before they arrive there is no row to point the field at.
+	if a.editNewRow {
+		snap := a.state.Snapshot()
+		if snap.HasSel && snap.SelRow >= 0 && snap.SelRow < len(snap.Rows) && !snap.Loading {
+			a.editNewRow = false
+			// Point the field at the first column that is not the key. The key
+			// already holds a value the database assigned, so landing there would
+			// invite the user to overwrite an identity they never chose; the first
+			// ordinary column is the one they came to fill in.
+			col := 0
+			if pk, ok := db.Editable(snap.SelNode); ok {
+				for i, c := range snap.SelNode.Columns {
+					if c.Name != pk.Name && ui.EditableCell(c) {
+						col = i
+						break
+					}
+				}
+			}
+			a.editTarget(ui.GridTarget{Row: snap.SelRow, Col: col}, snap, gtx)
+		}
+	}
 }
 
 func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
@@ -892,6 +949,12 @@ func gap(d unit.Dp) layout.Widget {
 // write actions are the ones that need it: "this table has no primary key" is
 // not something a user can guess, and a button that does nothing on click
 // looks broken.
+// HoveredToolbarButton names the toolbar button the pointer is over, or "" when
+// it is over none of them. Exported for the headless end-to-end tests, which aim
+// at a button by name: the toolbar's buttons are laid out with token-derived
+// offsets, so a hardcoded pixel would break on any spacing change.
+func (a *App) HoveredToolbarButton() string { return a.hoverToolbar }
+
 func (a *App) toolbarDisabledReason(idx int) string {
 	snap := a.state.Snapshot()
 	switch toolbarButtons[idx] {

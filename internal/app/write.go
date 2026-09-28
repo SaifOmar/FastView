@@ -141,6 +141,10 @@ func (a *App) saveFromBar(gtx layout.Context, advance int) {
 		return
 	}
 	a.editorBar.SyncError("")
+	// The field now holds the value being written, so it is the clean baseline.
+	// Without this the bar would stay dirty after a successful save, leaving Save
+	// armed and giving the next repaint no value to re-sync from.
+	a.editorBar.MarkSynced()
 	a.editDirty = false
 	node := snap.SelNode
 	connID := snap.ConnID
@@ -158,7 +162,9 @@ func (a *App) revertFromBar(gtx layout.Context) {
 	if row < 0 || col < 0 || col >= len(snap.Rows[row]) {
 		a.editorBar.ClearField()
 	} else {
-		a.editorBar.SetValue(snap.Rows[row][col])
+		// Restore, not SetValue: the cell still equals the field's last synced
+		// value, so SetValue's guard would skip it and leave the edit on screen.
+		a.editorBar.Restore(snap.Rows[row][col])
 	}
 	a.editorBar.SyncError("")
 	a.editDirty = false
@@ -234,13 +240,20 @@ func (a *App) insertRow(gtx layout.Context) {
 		a.postMsg(errNoWriter.Error(), true)
 		return
 	}
-	// Every column is supplied so table defaults do not silently apply; a
-	// non-nullable column therefore gets a typed value from the user next.
-	names := make([]string, len(cols))
-	vals := make([][]byte, len(cols))
-	for i, c := range cols {
-		names[i] = c.Name
-		vals[i] = nil
+	// The primary key is left out of the statement entirely. Supplying it as NULL
+	// asks the database for a value it can only refuse on some engines, whereas
+	// omitting it lets SQLite's rowid alias and Postgres' serial default both do
+	// the right thing. Every other column is supplied as NULL so table defaults
+	// do not silently apply and the user fills in what the row needs.
+	pk, _ := db.Editable(snap.SelNode)
+	names := make([]string, 0, len(cols))
+	vals := make([][]byte, 0, len(cols))
+	for _, c := range cols {
+		if pk.Name != "" && c.Name == pk.Name {
+			continue
+		}
+		names = append(names, c.Name)
+		vals = append(vals, nil)
 	}
 	node := snap.SelNode
 	connID := snap.ConnID
@@ -317,6 +330,11 @@ func (a *App) runWrite(kind string, do func(context.Context) error, connID strin
 				return
 			}
 			a.postMsg(kind+" ok", false)
+			if kind == "insert" {
+				// Consume it once the reloaded rows are in, so the new row can be
+				// typed into.
+				a.editNewRow = true
+			}
 			// Every cached page predates the write, so drop them all for this
 			// connection and reload from page zero.
 			a.cache.InvalidateConn(connID)

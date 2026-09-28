@@ -61,6 +61,10 @@ type EditorBar struct {
 	del    widget.Clickable
 	clear  widget.Clickable
 
+	// hoverBtn is the label of the button the pointer is over this frame, "" for
+	// none. Read by HoveredButton, which exists for the headless end-to-end tests.
+	hoverBtn string
+
 	// syncing guards SetText against re-entering while the editor is being
 	// written to, so adopting a new row does not fight the caret.
 	syncing bool
@@ -94,6 +98,27 @@ func (e *EditorBar) SetValue(val []byte) {
 	e.editor.SetCaret(e.editor.Len(), e.editor.Len())
 	e.syncing = false
 }
+
+// Restore puts a cell's value back into the field, even when it is the very
+// value the field was last synced to. That case is the whole point of Revert:
+// the user typed over a cell, so the text differs from the cell but the cell
+// still equals lastSynced, and SetValue's guard would treat that as "nothing to
+// do" and leave the edit on screen. Revert has to be unconditional.
+func (e *EditorBar) Restore(val []byte) {
+	text := string(val)
+	e.lastSynced = text
+	e.syncing = true
+	e.editor.SetText(text)
+	e.editor.SetCaret(e.editor.Len(), e.editor.Len())
+	e.syncing = false
+}
+
+// MarkSynced declares the field's current text the clean baseline. A save does
+// this: the text in the field is what was just written, so the bar must read as
+// clean or Save stays armed and the next repaint has no value to re-sync from.
+// If the write is rejected, the reload brings the cell's real value back and the
+// bar re-syncs from that.
+func (e *EditorBar) MarkSynced() { e.lastSynced = e.editor.Text() }
 
 // Value returns the field's current text.
 func (e *EditorBar) Value() string { return e.editor.Text() }
@@ -130,6 +155,11 @@ func (e *EditorBar) Layout(gtx layout.Context, mt *material.Theme, p EditorBarPr
 	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, 1), theme.Border)
 	hr.Pop()
 	line.Pop()
+
+	// Reset before the button loop: hoverBtn is reported to the headless tests,
+	// and a value carried over from last frame would tell them a button is still
+	// under a pointer that has already left it.
+	e.hoverBtn = ""
 
 	rowH := gtx.Dp(unit.Dp(28))
 	padX := gtx.Dp(theme.Sp12)
@@ -181,6 +211,9 @@ func (e *EditorBar) Layout(gtx layout.Context, mt *material.Theme, p EditorBarPr
 	for _, b := range buttons {
 		off := op.Offset(image.Pt(btnX, (gtx.Dp(EditorBarH)-rowH)/2)).Push(gtx.Ops)
 		clicked := e.button(gtx, mt, b.c, b.label, btnW, rowH, b.on, b.danger)
+		if b.c.Hovered() {
+			e.hoverBtn = b.label
+		}
 		off.Pop()
 		if clicked && b.on {
 			switch b.label {
@@ -307,6 +340,14 @@ func (e *EditorBar) button(gtx layout.Context, mt *material.Theme, click *widget
 // Dirty reports whether the field differs from the value it was synced to. The
 // bar's buttons key off this, so a plain load does not offer a Save that would
 // rewrite the row unchanged.
+// HoveredButton names the bar button the pointer is over, or "" when it is over
+// none of them. Exported for the headless end-to-end tests: the buttons are laid
+// out from the right edge using token-derived offsets, so a test hardcoding a
+// pixel would break the moment a spacing token changed. Hovering is side-effect
+// free, so scanning for a button with it is safe.
+func (e *EditorBar) HoveredButton() string { return e.hoverBtn }
+
+// Dirty reports whether the field differs from the cell it loaded.
 func (e *EditorBar) Dirty() bool {
 	if e.syncing {
 		return false

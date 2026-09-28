@@ -115,6 +115,12 @@ func (p *probe) frame() {
 	p.t.Helper()
 	p.ops.Reset()
 	p.app.drainActions()
+	// Refresh the event source every frame. router.Source() hands back a value
+	// that tracks the router, and the router rebinds its queues when the window
+	// queues a frame — so a snapshot taken once at setup goes stale. Left stale,
+	// p.gtx.Focused keeps reporting the focus from the first frame, and every
+	// typing test silently types nothing.
+	p.gtx.Source = p.router.Source()
 	p.gtx.Now = p.gtx.Now.Add(4 * time.Millisecond)
 	p.app.layoutShell(p.gtx)
 	p.router.Frame(&p.ops)
@@ -249,11 +255,12 @@ func (p *probe) release(x, y int, b pointer.Buttons) {
 // would silently type nothing.
 func (p *probe) typeIn(s string) {
 	p.t.Helper()
-	n := len([]rune(p.focusedText()))
-	p.router.Queue(key.EditEvent{
-		Text:  s,
-		Range: key.Range{Start: n, End: n},
-	})
+	// Replace the field's contents in a single edit, the way typing over a
+	// selection does. Going through select-all would make every typing test also
+	// depend on the editor's Ctrl+A, which is a separate behaviour from "the text
+	// the user typed reaches the field".
+	n := len([]rune(p.app.editorBar.Value()))
+	p.router.Queue(key.EditEvent{Text: s, Range: key.Range{Start: 0, End: n}})
 	p.frame()
 }
 
@@ -278,7 +285,19 @@ func (p *probe) focusedText() string {
 	return ""
 }
 
-// keyPress sends a key press+release in one frame.
+// releaseFieldToGrid hands the keyboard back to the grid.
+//
+// Clicking a cell focuses the editor bar, which is the whole point of the
+// always-visible field: you click a cell and type. While it holds focus the
+// arrow keys act on the caret rather than moving the selection, so a test that
+// wants to drive the grid from the keyboard has to leave the field first —
+// exactly as a user does with Escape.
+func (p *probe) releaseFieldToGrid() {
+	p.t.Helper()
+	p.keyPress(key.NameEscape, 0)
+}
+
+// keyPress sends one key press then one key release, each in its own frame.
 func (p *probe) keyPress(k key.Name, m key.Modifiers) {
 	p.t.Helper()
 	// The press and the release must land in *different* frames. Queueing both
@@ -563,4 +582,146 @@ func newProbeWithFake(t *testing.T, w, h int) *probe {
 	p.warm()
 	p.pump("the fake table's rows", func() bool { return len(p.snap().Rows) > 0 }, 400)
 	return p
+}
+
+// cellText is the value the grid currently holds at row, col, or "" when the
+// cell is not loaded. Reading the reloaded grid is the only honest check that a
+// write landed: the editor field still shows what the user typed whether or not
+// the database ever saw it.
+func (p *probe) cellText(row, col int) string {
+	sn := p.snap()
+	if row < 0 || row >= len(sn.Rows) || col < 0 || col >= len(sn.Rows[row]) {
+		return ""
+	}
+	return string(sn.Rows[row][col])
+}
+
+// clickEditorBarButton clicks the named editor-bar button, found by hovering for
+// it. The bar lays its buttons out from the right edge using token-derived
+// offsets, so a hardcoded pixel would break the moment a spacing token changed.
+func (p *probe) clickEditorBarButton(name string) {
+	p.t.Helper()
+	x, y := p.editorBarButtonAt(name)
+	p.clickAt(x, y)
+}
+
+// editorBarButtonAt finds the named button in the bar's bottom strip.
+//
+// The bar is 28dp tall and the buttons sit on its vertical centre, so the search
+// is one pass down the right-hand edge to find the strip and one pass along it to
+// find the button. Scanning the whole rectangle instead would cost thousands of
+// frames per click, because every hover is a full render.
+func (p *probe) editorBarButtonAt(name string) (int, int) {
+	p.t.Helper()
+	// Sweep down the right-hand edge: the first strip that reports a button is
+	// the bar's. The window is walked from the bottom because the bar is the last
+	// element of the body pane, above the status bar.
+	y := -1
+	for yy := probeH - 2; yy > probeH-80; yy -= 2 {
+		p.hoverAt(probeW-30, yy)
+		if p.app.editorBar.HoveredButton() != "" {
+			y = yy
+			break
+		}
+	}
+	if y < 0 {
+		p.t.Fatalf("the editor bar's button strip is not at the bottom of a %dx%d window", probeW, probeH)
+	}
+	for x := probeW - 2; x > probeSidebarW; x -= 3 {
+		p.hoverAt(x, y)
+		if p.app.editorBar.HoveredButton() == name {
+			return x, y
+		}
+	}
+	p.t.Fatalf("no editor-bar button named %q is visible at %dx%d", name, probeW, probeH)
+	return 0, 0
+}
+
+// clickDialogButton clicks Confirm or Cancel on the confirmation dialog.
+//
+// Two passes: one down the card's centre line to find the button strip, then one
+// along it. A flat sweep of the rectangle would be tens of thousands of frames,
+// because every hover is a full render.
+func (p *probe) clickDialogButton(name string) {
+	p.t.Helper()
+	// The card's button pair sits on one row near its lower right, but the card's
+	// width depends on its text, so probe a few x positions rather than betting on
+	// one: walk down looking for any row that reports a button, then walk along it.
+	y := -1
+	for yy := probeH / 4; yy < probeH && y < 0; yy += 4 {
+		for _, xx := range []int{probeW - 100, probeW - 140, probeW - 180, probeW - 220, probeW - 260} {
+			p.hoverAt(xx, yy)
+			if p.app.confirm.HoveredButton() != "" {
+				y = yy
+				break
+			}
+		}
+	}
+	if y < 0 {
+		p.t.Fatalf("the confirmation dialog has no button strip at %dx%d", probeW, probeH)
+	}
+	for x := probeW - 2; x > probeW/3; x -= 3 {
+		p.hoverAt(x, y)
+		if p.app.confirm.HoveredButton() == name {
+			p.clickAt(x, y)
+			return
+		}
+	}
+	p.t.Fatalf("no dialog button named %q is visible at %dx%d", name, probeW, probeH)
+}
+
+// saveEdit clicks Save and waits for the write to land, which is the property
+// that matters: the reload has to bring the new value back into the grid.
+func (p *probe) saveEdit(want string) {
+	p.t.Helper()
+	p.clickEditorBarButton("Save")
+	p.pump("the write to land in the grid", func() bool { return p.cellText(0, 0) == want }, 400)
+}
+
+// clickToolbarButton clicks the named toolbar button, found by hovering for it.
+func (p *probe) clickToolbarButton(name string) {
+	p.t.Helper()
+	x, y := p.toolbarButtonAt(name)
+	p.clickAt(x, y)
+}
+
+// toolbarButtonAt finds the named toolbar button.
+func (p *probe) toolbarButtonAt(name string) (int, int) {
+	p.t.Helper()
+	// The toolbar is the top strip of the window.
+	// The toolbar is the top strip; its buttons are 28dp tall, so one pass down
+	// the left edge finds the row and one pass along it finds the button.
+	y := -1
+	for yy := 4; yy < 44; yy++ {
+		p.hoverAt(60, yy)
+		if p.app.HoveredToolbarButton() != "" {
+			y = yy
+			break
+		}
+	}
+	if y < 0 {
+		p.t.Fatalf("the toolbar's button strip is not at the top of a %dx%d window", probeW, probeH)
+	}
+	for x := 0; x < probeW; x += 3 {
+		p.hoverAt(x, y)
+		if p.app.HoveredToolbarButton() == name {
+			return x, y
+		}
+	}
+	p.t.Fatalf("no toolbar button named %q is visible at %dx%d", name, probeW, probeH)
+	return 0, 0
+}
+
+// gridContains reports whether any loaded cell holds s. For writes, "is the value
+// in the grid" is the only honest check: the editor field keeps showing whatever
+// was typed whether or not the statement ever ran.
+func (p *probe) gridContains(s string) bool {
+	for _, row := range p.snap().Rows {
+		for _, cell := range row {
+			if string(cell) == s {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -171,6 +171,8 @@ func TestKeyboardMovesSelection(t *testing.T) {
 	if p.snap().SelRow != 2 {
 		t.Fatalf("setup failed: SelRow = %d, want 2", p.snap().SelRow)
 	}
+	// The click focused the field, so the grid only sees keys once it is released.
+	p.releaseFieldToGrid()
 	p.keyPress(key.NameDownArrow, 0)
 	if got := p.snap().SelRow; got != 3 {
 		t.Errorf("Down moved SelRow to %d, want 3", got)
@@ -200,6 +202,9 @@ func TestRowInfoTogglesTheDetailPane(t *testing.T) {
 	if p.snap().ShowDetail {
 		t.Fatal("the detail pane is already open")
 	}
+	// Enter in the focused field saves, so the field has to be released first for
+	// Enter to reach the grid and open the inspector.
+	p.releaseFieldToGrid()
 	p.keyPress(key.NameReturn, 0)
 	if !p.snap().ShowDetail {
 		t.Error("Enter did not open the row detail pane")
