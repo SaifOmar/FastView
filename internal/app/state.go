@@ -63,6 +63,12 @@ type State struct {
 	// writeCancel is the scope for in-flight writes (P5-A1). Separate from
 	// cancel because writes must outlive a table switch.
 	writeCancel context.CancelFunc
+	// exportCancel is the scope for a CSV export, kept apart from both the query
+	// and write scopes. It shares its rationale with writeScope: an export is a
+	// long read of a different shape, and running it through queryScope killed the
+	// grid's page load — which never then cleared `loading`, so the "Loading…"
+	// chip stayed on screen for the rest of the session.
+	exportCancel context.CancelFunc
 	// selHow is the pending post-write selection intent; see selectHow.
 	selHow selectHow
 }
@@ -326,6 +332,28 @@ func (s *State) writeScope() (context.Context, context.CancelFunc) {
 		s.mu.Lock()
 		if s.writeCancel != nil {
 			s.writeCancel = nil
+		}
+		s.mu.Unlock()
+	}
+}
+
+// exportScope returns a context for a CSV export, cancelled only when the
+// connection closes or a newer export starts. It must not go through queryScope:
+// that cancels whatever read is in flight, and an export is not a reason to stop
+// the grid loading.
+func (s *State) exportScope() (context.Context, context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	if s.exportCancel != nil {
+		s.exportCancel() // a second export supersedes the first
+	}
+	s.exportCancel = cancel
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		if s.exportCancel != nil {
+			s.exportCancel = nil
 		}
 		s.mu.Unlock()
 	}

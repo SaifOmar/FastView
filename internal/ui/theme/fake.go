@@ -30,6 +30,13 @@ type FakeConn struct {
 	mu       sync.Mutex
 	overlays map[overlayKey][]byte
 	deleted  map[string][]int
+
+	// block/release hold a Page mid-flight so a test can act while a load is
+	// genuinely in progress. Timing alone cannot do that: paging a generated
+	// table finishes in a frame or two, so "export while loading" would race and
+	// pass whether or not the scopes were isolated.
+	block   chan struct{}
+	release chan struct{}
 }
 
 type fakeTable struct {
@@ -116,6 +123,25 @@ func (f *FakeConn) Count(ctx context.Context, table string) (int64, error) {
 	return 0, fmt.Errorf("count: unknown table %q", table)
 }
 
+// BlockPaging makes every Page block until ReleasePaging is called.
+func (f *FakeConn) BlockPaging() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.block = make(chan struct{})
+	f.release = make(chan struct{})
+}
+
+// ReleasePaging lets blocked pages proceed and stops blocking new ones.
+func (f *FakeConn) ReleasePaging() {
+	f.mu.Lock()
+	rel := f.release
+	f.block, f.release = nil, nil
+	f.mu.Unlock()
+	if rel != nil {
+		close(rel)
+	}
+}
+
 // Page deterministically generates the requested window of rows.
 func (f *FakeConn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
 	if q.Limit <= 0 {
@@ -124,6 +150,16 @@ func (f *FakeConn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
 	t := f.table(q.Table)
 	if t == nil {
 		return nil, fmt.Errorf("page: unknown table %q", q.Table)
+	}
+	f.mu.Lock()
+	blk, rel := f.block, f.release
+	f.mu.Unlock()
+	if blk != nil {
+		select {
+		case <-rel:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	if q.SortCol != "" && !hasColumn(t.cols, q.SortCol) {
 		return nil, fmt.Errorf("page: unknown sort column %q on %q", q.SortCol, q.Table)

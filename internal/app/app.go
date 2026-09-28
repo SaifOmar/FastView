@@ -225,11 +225,20 @@ func (a *App) openSQLite(path string) {
 			a.postConnErr(err)
 			return
 		}
-		a.connSeq++
-		id := strconv.Itoa(a.connSeq)
+		// A cancelled open — the user picked a second file before the first
+		// finished — must not install its connection. Without this check a slow
+		// first open lands after the second and silently wins.
+		if ctx.Err() != nil {
+			c.Close()
+			return
+		}
 		label := filepath.Base(path)
 		a.post(func() {
-			a.state.OpenConn(c, id, label, nodes)
+			// The sequence is bumped here, on the UI goroutine, rather than on the
+			// worker: it is plain state on App and was being written across
+			// goroutines with nothing synchronising it.
+			a.connSeq++
+			a.state.OpenConn(c, strconv.Itoa(a.connSeq), label, nodes)
 			a.recents.Add("sqlite", path, label)
 			_ = a.recents.Save()
 			a.win.Invalidate()

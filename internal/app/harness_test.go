@@ -55,6 +55,9 @@ type probe struct {
 	gtx    layout.Context
 	img    *image.RGBA
 	start  time.Time
+	// conn is the fake connection the fixture installed, for tests that need to
+	// steer the adapter itself — holding paging open, for instance.
+	conn *theme.FakeConn
 	// frames counts rendered frames, which some assertions use as a cheap
 	// "nothing changed" signal.
 	frames int
@@ -617,6 +620,7 @@ func newProbeWithFake(t *testing.T, w, h int) *probe {
 	p.app.state.SetView(viewBrowse)
 	// Select the first editable table and wait for its rows, so a test can
 	// interact with the grid rather than the "Select a table" hint.
+	p.conn = fc
 	first := firstEditable(nodes)
 	if first.Name == "" {
 		t.Fatal("the fake catalog has no editable table")

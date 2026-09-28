@@ -21,16 +21,25 @@ type Progress struct {
 	RowsWritten int64
 }
 
-// ExportCSV streams the whole table through paged reads so memory stays
-// flat regardless of row count. It writes an RFC4180 header row plus
-// data rows; SQL NULL cells become empty fields. Progress is sent after
-// each page unless progressCh is nil or the consumer has gone away.
-// Cancelling ctx stops between pages and returns ctx.Err().
+// ExportCSV streams a table through paged reads so memory stays flat regardless
+// of row count. It writes an RFC4180 header row plus data rows; SQL NULL cells
+// become empty fields. Progress is sent after each page unless progressCh is nil
+// or the consumer has gone away. Cancelling ctx stops between pages and returns
+// ctx.Err().
+//
+// The sort and filter are part of the query, not an afterthought: "export what I
+// am looking at" is the only reading of the button that matches what the user
+// sees on screen. An earlier version passed neither, so sorting by a column or
+// typing a WHERE fragment changed nothing about the file — and the status bar
+// still reported the unfiltered row count as though the view had been exported.
 func ExportCSV(
 	ctx context.Context,
 	conn db.Conn,
 	table string,
 	columns []db.Column,
+	sortCol string,
+	dir db.SortDir,
+	filter string,
 	w io.Writer,
 	progressCh chan<- Progress,
 ) (int64, error) {
@@ -49,9 +58,12 @@ func ExportCSV(
 			return written, fmt.Errorf("csv export canceled after %d rows: %w", written, err)
 		}
 		page, err := conn.Page(ctx, db.PageQuery{
-			Table:  table,
-			Offset: offset,
-			Limit:  PageSize,
+			Table:   table,
+			SortCol: sortCol,
+			SortDir: dir,
+			Filter:  filter,
+			Offset:  offset,
+			Limit:   PageSize,
 		})
 		if err != nil {
 			return written, fmt.Errorf("csv export page at offset %d: %w", offset, err)

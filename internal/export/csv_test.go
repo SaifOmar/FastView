@@ -16,6 +16,7 @@ type fakeConn struct {
 	cols    []db.Column
 	rows    [][][]byte
 	fetches []int // offsets requested
+	queries []db.PageQuery
 }
 
 func (f *fakeConn) Catalog(ctx context.Context) ([]db.Node, error) { return nil, nil }
@@ -25,6 +26,7 @@ func (f *fakeConn) Count(ctx context.Context, table string) (int64, error) {
 func (f *fakeConn) Close() error { return nil }
 
 func (f *fakeConn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
+	f.queries = append(f.queries, q)
 	if q.Limit != PageSize {
 		return nil, fmt.Errorf("fake: unexpected limit %d", q.Limit)
 	}
@@ -93,7 +95,7 @@ func TestExportCSVMultiPageAndEscaping(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			n, err := ExportCSV(context.Background(), tt.conn, "t", tt.conn.cols, &out, nil)
+			n, err := ExportCSV(context.Background(), tt.conn, "t", tt.conn.cols, "", db.SortNone, "", &out, nil)
 			if err != nil {
 				t.Fatalf("ExportCSV: %v", err)
 			}
@@ -119,7 +121,7 @@ func TestExportCSVPagesUntilShortPage(t *testing.T) {
 	}
 	var out bytes.Buffer
 	progress := make(chan Progress, PageSize+8)
-	n, err := ExportCSV(context.Background(), conn, "t", conn.cols, &out, progress)
+	n, err := ExportCSV(context.Background(), conn, "t", conn.cols, "", db.SortNone, "", &out, progress)
 	if err != nil {
 		t.Fatalf("ExportCSV: %v", err)
 	}
@@ -162,7 +164,54 @@ func TestExportCSVContextCancel(t *testing.T) {
 	cancel()
 	conn := &fakeConn{cols: cols("n"), rows: [][][]byte{row("x")}}
 	var out bytes.Buffer
-	if _, err := ExportCSV(ctx, conn, "t", conn.cols, &out, nil); err == nil {
+	if _, err := ExportCSV(ctx, conn, "t", conn.cols, "", db.SortNone, "", &out, nil); err == nil {
 		t.Fatal("expected ctx error before first page")
+	}
+}
+
+// TestExportCSVForwardsSortAndFilter is the regression for "export what I am
+// looking at" not being true. The exporter built its own PageQuery from the table
+// name alone, so sorting the grid or typing a WHERE fragment changed nothing about
+// the file — and the status bar still reported the unfiltered row count as if it
+// had. Asserting at the adapter boundary is the only place this is observable:
+// by the time rows come back, a correct adapter and an ignored filter look alike.
+func TestExportCSVForwardsSortAndFilter(t *testing.T) {
+	conn := &fakeConn{cols: []db.Column{{Name: "id"}, {Name: "price"}}}
+	var out bytes.Buffer
+	_, err := ExportCSV(context.Background(), conn, "t", conn.cols,
+		"price", db.SortDesc, "price > 10 AND id < 99", &out, nil)
+	if err != nil {
+		t.Fatalf("ExportCSV: %v", err)
+	}
+	if len(conn.queries) == 0 {
+		t.Fatal("the adapter was never asked for rows")
+	}
+	first := conn.queries[0]
+	if first.SortCol != "price" || first.SortDir != db.SortDesc {
+		t.Errorf("the export asked to sort by %q/%v, want price/desc — the grid's sort was dropped", first.SortCol, first.SortDir)
+	}
+	if first.Filter != "price > 10 AND id < 99" {
+		t.Errorf("the export passed filter %q, want the grid's — the filter was dropped", first.Filter)
+	}
+	// Every page must carry it, not just the first.
+	for i, q := range conn.queries {
+		if q.Filter != first.Filter || q.SortCol != first.SortCol {
+			t.Errorf("page %d lost the sort/filter: %+v", i, q)
+		}
+	}
+}
+
+// TestExportCSVWithNoViewStateSendsNothing guards the default: an unsorted,
+// unfiltered grid must not have a filter conjured for it, or a stale fragment
+// would silently ride along.
+func TestExportCSVWithNoViewStateSendsNothing(t *testing.T) {
+	conn := &fakeConn{cols: []db.Column{{Name: "id"}}}
+	var out bytes.Buffer
+	if _, err := ExportCSV(context.Background(), conn, "t", conn.cols, "", db.SortNone, "", &out, nil); err != nil {
+		t.Fatalf("ExportCSV: %v", err)
+	}
+	q := conn.queries[0]
+	if q.SortCol != "" || q.SortDir != db.SortNone || q.Filter != "" {
+		t.Errorf("an unfiltered grid produced a query with %q/%v/%q", q.SortCol, q.SortDir, q.Filter)
 	}
 }

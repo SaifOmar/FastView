@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +22,12 @@ func (a *App) exportCSV() {
 	table := nodeKey(snap.SelNode)
 	cols := snap.SelNode.Columns
 
-	a.Go(func(ctx context.Context) {
+	// Its own scope, not a.Go: queryScope cancels whatever read is in flight, and
+	// an export would leave the grid's page load cancelled and `loading` stuck on
+	// forever, with no way to clear it but reconnecting.
+	ctx, done := a.state.exportScope()
+	go func() {
+		defer done()
 		home, err := os.UserHomeDir()
 		if err != nil {
 			a.postMsg("export: "+err.Error(), true)
@@ -47,14 +51,14 @@ func (a *App) exportCSV() {
 			}
 		}()
 
-		n, err := export.ExportCSV(ctx, conn, table, cols, f, progress)
+		n, err := export.ExportCSV(ctx, conn, table, cols, snap.SortCol, snap.SortDir, snap.Filter, f, progress)
 		close(progress)
 		if err != nil {
 			a.postMsg("export: "+err.Error(), true)
 			return
 		}
 		a.postMsg(fmt.Sprintf("exported %s rows → %s", humanCount(n), path), false)
-	})
+	}()
 }
 
 func (a *App) postMsg(msg string, isErr bool) {
