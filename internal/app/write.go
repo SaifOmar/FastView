@@ -360,7 +360,7 @@ func (a *App) runWrite(kind string, do func(context.Context) error, connID strin
 // and Delete, so a second submit cannot be queued while the first is running.
 func (a *App) busyWrite(kind string) {
 	a.editBusy = true
-	a.statusbar.ShowMessage(kind+"…", false)
+	a.statusbar.ShowMessage(a.now, kind+"…", false)
 }
 
 func (a *App) busyDone() { a.statusbar.ClearMessage() }

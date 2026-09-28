@@ -32,7 +32,7 @@ func TestMessageAlpha(t *testing.T) {
 	if a := s.messageAlpha(t0); a != 0 {
 		t.Errorf("no message: alpha = %v, want 0", a)
 	}
-	s.ShowMessage("export done", false)
+	s.ShowMessage(time.Now(), "export done", false)
 
 	cases := []struct {
 		age  time.Duration

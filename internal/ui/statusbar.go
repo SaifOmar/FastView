@@ -46,8 +46,13 @@ func NewStatusbar() *Statusbar { return &Statusbar{} }
 
 // ShowMessage queues a center-slot message; isErr switches to Error color.
 // Call from the UI goroutine only.
-func (s *Statusbar) ShowMessage(msg string, isErr bool) {
-	s.msg, s.msgAt, s.msgIsErr = msg, time.Now(), isErr
+//
+// now is the frame clock, passed in rather than read from time.Now: the fade is
+// driven by the same clock as the rest of the app, so the same frames always
+// render the same pixels. Reading the wall clock here made the notice's opacity
+// depend on how fast the machine happened to be.
+func (s *Statusbar) ShowMessage(now time.Time, msg string, isErr bool) {
+	s.msg, s.msgAt, s.msgIsErr = msg, now, isErr
 }
 
 // ClearMessage empties the transient slot immediately, skipping the hold and
@@ -134,7 +139,11 @@ func (s *Statusbar) pill(gtx layout.Context, mt *material.Theme, p StatusbarProp
 }
 
 func (s *Statusbar) center(gtx layout.Context, mt *material.Theme, h int) layout.Dimensions {
-	alpha := s.messageAlpha(time.Now())
+	// gtx.Now, not time.Now(): the whole app runs on the frame clock, and a
+	// second clock here made the fade depend on wall time rather than frames.
+	// That is untestable — the same frames render differently under a slow
+	// machine — and it also means the fade does not pause when the app does.
+	alpha := s.messageAlpha(gtx.Now)
 	if alpha == 0 || s.msg == "" {
 		return layout.Dimensions{}
 	}

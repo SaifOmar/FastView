@@ -59,7 +59,7 @@ func (a *App) exportCSV() {
 
 func (a *App) postMsg(msg string, isErr bool) {
 	a.post(func() {
-		a.statusbar.ShowMessage(msg, isErr)
+		a.statusbar.ShowMessage(a.now, msg, isErr)
 		a.win.Invalidate()
 	})
 	a.scheduleMessageFadeInvalidate()

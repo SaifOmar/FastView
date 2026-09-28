@@ -88,6 +88,11 @@ type App struct {
 	// itself the way a click on a cell does.
 	editNewRow bool
 
+	// now is the app's clock: the frame time of the most recent layout. Anything
+	// that needs a timestamp outside a layout — posting a status message, say —
+	// uses this, so the whole app runs on one clock.
+	now time.Time
+
 	openArg string
 }
 
@@ -235,7 +240,7 @@ func (a *App) openSQLite(path string) {
 func (a *App) postConnErr(err error) {
 	msg := err.Error()
 	a.post(func() {
-		a.statusbar.ShowMessage(msg, true)
+		a.statusbar.ShowMessage(a.now, msg, true)
 		a.win.Invalidate()
 	})
 	a.scheduleMessageFadeInvalidate()

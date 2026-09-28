@@ -845,7 +845,7 @@ func (a *App) layoutFilterRow(snap Snapshot) layout.Widget {
 				a.filterRow.SetInvalid(err.Error())
 				// Rejection reason surfaces in the statusbar center per
 				// ui.md §4.5 — the row itself only signals via red border.
-				a.statusbar.ShowMessage(err.Error(), true)
+				a.statusbar.ShowMessage(a.now, err.Error(), true)
 				a.win.Invalidate()
 				return // keep the previous filter and loaded rows
 			}
