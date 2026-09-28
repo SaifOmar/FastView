@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"testing"
 
 	"gioui.org/io/key"
@@ -103,4 +104,38 @@ func TestGoldenStatusMessage(t *testing.T) {
 		t.Fatal("the message reached the struct but nothing was painted, so the golden would pin an empty slot")
 	}
 	p.assertGolden("status-message")
+}
+
+// TestGoldenEditorBarWrapped pins the two-row editor bar. It is a second layout,
+// not a variation: below the width where a field and three buttons fit on one
+// line, the field takes its own row and the buttons move beneath it. The bar's
+// layout is asserted structurally by TestEditorFieldIsClearOfTheButtons; this
+// pins that the result looks deliberate.
+func TestGoldenEditorBarWrapped(t *testing.T) {
+	p := newProbeWithFake(t, appMinW, appMinH)
+	// The row-detail pane is what makes the panel narrow enough to wrap.
+	p.clickAt(gridColX(0), gridRowY(0))
+	p.releaseFieldToGrid()
+	p.keyPress(key.NameReturn, 0)
+	if !p.snap().ShowDetail {
+		t.Fatal("the row detail pane did not open, so the bar would not wrap")
+	}
+	p.warm()
+
+	field := p.app.editorBar.FieldBox()
+	if len(p.app.editorBar.ButtonBoxes()) == 0 {
+		t.Fatal("the bar recorded no buttons, so the golden would pin an empty bar")
+	}
+	// Wrapped means stacked: the buttons start below the field, not beside it.
+	var topBtn image.Rectangle
+	for _, b := range p.app.editorBar.ButtonBoxes() {
+		if topBtn.Empty() || b.Min.Y < topBtn.Min.Y {
+			topBtn = b
+		}
+	}
+	if topBtn.Min.Y < field.Max.Y {
+		t.Errorf("the buttons start at y=%d while the field ends at y=%d — the bar is not wrapped, so the golden would pin the overlap instead",
+			topBtn.Min.Y, field.Max.Y)
+	}
+	p.assertGolden("editor-bar-wrapped")
 }

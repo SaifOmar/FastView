@@ -56,6 +56,10 @@ type probe struct {
 	gtx    layout.Context
 	img    *image.RGBA
 	start  time.Time
+	// w, h are this probe's window size. The geometry helpers default to
+	// p.w/p.h but read these, so a test can render at the declared minimum
+	// without a second set of constants.
+	w, h int
 	// conn is the fake connection the fixture installed, for tests that need to
 	// steer the adapter itself — holding paging open, for instance — or to
 	// connect the App without selecting a table.
@@ -85,6 +89,8 @@ func newProbe(t *testing.T, w, h int) *probe {
 		t:     t,
 		win:   win,
 		img:   image.NewRGBA(image.Rect(0, 0, w, h)),
+		w:     w,
+		h:     h,
 		start: time.Now(),
 	}
 	p.ops.Reset()
@@ -548,7 +554,9 @@ func colorsClose(c1, c2 color.RGBA) bool {
 // mysteriously missing their target.
 
 const (
-	// probeW / probeH are the window the geometry helpers are calibrated for.
+	// probeW / probeH are the default window the geometry helpers are calibrated
+	// for. The helpers read the probe's own size, so a test may render at another
+	// size — the app's declared minimum, say — without a second set of constants.
 	probeW, probeH = 1200, 800
 	// Sidebar occupies the left 280dp; the grid body starts to its right.
 	probeSidebarW = 280
@@ -682,23 +690,23 @@ func (p *probe) editorBarButtonAt(name string) (int, int) {
 	// the bar's. The window is walked from the bottom because the bar is the last
 	// element of the body pane, above the status bar.
 	y := -1
-	for yy := probeH - 2; yy > probeH-80; yy -= 2 {
-		p.hoverAt(probeW-30, yy)
+	for yy := p.h - 2; yy > p.h-80; yy -= 2 {
+		p.hoverAt(p.w-30, yy)
 		if p.app.editorBar.HoveredButton() != "" {
 			y = yy
 			break
 		}
 	}
 	if y < 0 {
-		p.t.Fatalf("the editor bar's button strip is not at the bottom of a %dx%d window", probeW, probeH)
+		p.t.Fatalf("the editor bar's button strip is not at the bottom of a %dx%d window", p.w, p.h)
 	}
-	for x := probeW - 2; x > probeSidebarW; x -= 3 {
+	for x := p.w - 2; x > probeSidebarW; x -= 3 {
 		p.hoverAt(x, y)
 		if p.app.editorBar.HoveredButton() == name {
 			return x, y
 		}
 	}
-	p.t.Fatalf("no editor-bar button named %q is visible at %dx%d", name, probeW, probeH)
+	p.t.Fatalf("no editor-bar button named %q is visible at %dx%d", name, p.w, p.h)
 	return 0, 0
 }
 
@@ -713,8 +721,8 @@ func (p *probe) clickDialogButton(name string) {
 	// width depends on its text, so probe a few x positions rather than betting on
 	// one: walk down looking for any row that reports a button, then walk along it.
 	y := -1
-	for yy := probeH / 4; yy < probeH && y < 0; yy += 4 {
-		for _, xx := range []int{probeW - 100, probeW - 140, probeW - 180, probeW - 220, probeW - 260} {
+	for yy := p.h / 4; yy < p.h && y < 0; yy += 4 {
+		for _, xx := range []int{p.w - 100, p.w - 140, p.w - 180, p.w - 220, p.w - 260} {
 			p.hoverAt(xx, yy)
 			if p.app.confirm.HoveredButton() != "" {
 				y = yy
@@ -723,16 +731,16 @@ func (p *probe) clickDialogButton(name string) {
 		}
 	}
 	if y < 0 {
-		p.t.Fatalf("the confirmation dialog has no button strip at %dx%d", probeW, probeH)
+		p.t.Fatalf("the confirmation dialog has no button strip at %dx%d", p.w, p.h)
 	}
-	for x := probeW - 2; x > probeW/3; x -= 3 {
+	for x := p.w - 2; x > p.w/3; x -= 3 {
 		p.hoverAt(x, y)
 		if p.app.confirm.HoveredButton() == name {
 			p.clickAt(x, y)
 			return
 		}
 	}
-	p.t.Fatalf("no dialog button named %q is visible at %dx%d", name, probeW, probeH)
+	p.t.Fatalf("no dialog button named %q is visible at %dx%d", name, p.w, p.h)
 }
 
 // saveEdit clicks Save and waits for the write to land, which is the property
@@ -765,15 +773,15 @@ func (p *probe) toolbarButtonAt(name string) (int, int) {
 		}
 	}
 	if y < 0 {
-		p.t.Fatalf("the toolbar's button strip is not at the top of a %dx%d window", probeW, probeH)
+		p.t.Fatalf("the toolbar's button strip is not at the top of a %dx%d window", p.w, p.h)
 	}
-	for x := 0; x < probeW; x += 3 {
+	for x := 0; x < p.w; x += 3 {
 		p.hoverAt(x, y)
 		if p.app.HoveredToolbarButton() == name {
 			return x, y
 		}
 	}
-	p.t.Fatalf("no toolbar button named %q is visible at %dx%d", name, probeW, probeH)
+	p.t.Fatalf("no toolbar button named %q is visible at %dx%d", name, p.w, p.h)
 	return 0, 0
 }
 
@@ -795,13 +803,13 @@ func (p *probe) gridContains(s string) bool {
 // between the connection pill and the right-hand timing. The message is the only
 // thing that ever draws there, so "is anything in it" answers "can the user read
 // the message" — which is not the same question as "is the string in the struct".
-func statusCentre() image.Rectangle {
-	return image.Rect(200, probeH-26, 600, probeH-2)
+func (p *probe) statusCentre() image.Rectangle {
+	return image.Rect(200, p.h-26, 600, p.h-2)
 }
 
 // statusMessagePainted is how many pixels the status bar's centre slot has. Zero
 // means the message is invisible to the user no matter what Message() says.
-func (p *probe) statusMessagePainted() int { return p.litCount(statusCentre()) }
+func (p *probe) statusMessagePainted() int { return p.litCount(p.statusCentre()) }
 
 // assertMessageVisible requires that `trigger` produces a message the user can
 // actually see, not merely one that reached the struct.
@@ -847,9 +855,9 @@ func (p *probe) assertMessageVisible(what string, trigger func()) string {
 func (p *probe) clickErrorRetry() {
 	p.t.Helper()
 	// The card is centred in the grid panel, which starts after the sidebar.
-	midX := (probeSidebarW + probeW) / 2
+	midX := (probeSidebarW + p.w) / 2
 	y := -1
-	for yy := probeGridBodyTop; yy < probeH && y < 0; yy += 4 {
+	for yy := probeGridBodyTop; yy < p.h && y < 0; yy += 4 {
 		p.hoverAt(midX, yy)
 		if p.app.errPanel.RetryHovered() {
 			y = yy

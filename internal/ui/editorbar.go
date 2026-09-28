@@ -65,6 +65,13 @@ type EditorBar struct {
 	// none. Read by HoveredButton, which exists for the headless end-to-end tests.
 	hoverBtn string
 
+	// fieldBox and buttonBoxes are this frame's layout in bar-local coordinates.
+	// The headless tests use them to assert the field is not covered by the
+	// buttons, which is the invariant that scanning for a clickable spot cannot
+	// establish honestly — a click on the grid focuses the field too.
+	fieldBox    image.Rectangle
+	buttonBoxes map[string]image.Rectangle
+
 	// syncing guards SetText against re-entering while the editor is being
 	// written to, so adopting a new row does not fight the caret.
 	syncing bool
@@ -144,26 +151,10 @@ func (e *EditorBar) SyncError(msg string) { e.err = msg }
 // are plain Clickables and their clicks are read from Clicked(gtx) — calling
 // Update after Layout would find the event already consumed.
 func (e *EditorBar) Layout(gtx layout.Context, mt *material.Theme, p EditorBarProps) (string, layout.Dimensions) {
-	gtx.Constraints.Min.Y = gtx.Dp(EditorBarH)
-	gtx.Constraints.Max.Y = gtx.Dp(EditorBarH)
-	paintRect(gtx, gtx.Constraints.Max, theme.Surface)
-
-	// 1px hairline on top separates it from the grid, the same way the filter
-	// row has one below.
-	line := op.Offset(image.Pt(0, 0)).Push(gtx.Ops)
-	hr := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, 1)}.Push(gtx.Ops)
-	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, 1), theme.Border)
-	hr.Pop()
-	line.Pop()
-
-	// Reset before the button loop: hoverBtn is reported to the headless tests,
-	// and a value carried over from last frame would tell them a button is still
-	// under a pointer that has already left it.
-	e.hoverBtn = ""
-
 	rowH := gtx.Dp(unit.Dp(28))
 	padX := gtx.Dp(theme.Sp12)
 	gapX := gtx.Dp(theme.Sp8)
+	barH := gtx.Dp(EditorBarH)
 	inner := gtx.Constraints.Max.X - padX*2
 
 	// Trailing buttons, measured first so the field gets what is left. Save and
@@ -189,31 +180,86 @@ func (e *EditorBar) Layout(gtx layout.Context, mt *material.Theme, p EditorBarPr
 	if p.Column != "" {
 		rowLabel += " · " + p.Column
 	}
-	lab := op.Offset(image.Pt(padX, (gtx.Dp(EditorBarH)-rowH)/2)).Push(gtx.Ops)
-	drawClippedLabel(gtx, mt, labelOpts{
-		txt: rowLabel, face: font.Font{}, size: theme.SizeCaption,
-		color: theme.TextDim, w: labelW, h: rowH,
-	})
+
+	// One row if the field can be given a usable width clear of the buttons,
+	// otherwise two: the field across the top, the buttons beneath it.
+	//
+	// The single row used to clamp the field to a 120dp *minimum* and then draw
+	// it anyway, which put it under the buttons: with the row-detail pane open at
+	// the app's own 1024x640 floor the field spanned 180..300 while the buttons
+	// spanned 156..412, so the only input for a value was completely unreachable.
+	// A field that cannot be clicked is worse than a taller bar.
+	minField := gtx.Dp(unit.Dp(160))
+	oneRowFieldW := inner - labelW - btnTotal - gapX*2
+	wrap := oneRowFieldW < minField
+
+	// Reset before anything reads them: hoverBtn and the boxes are reported to
+	// the headless tests, and a value carried over from last frame would describe
+	// a layout that is no longer on screen.
+	e.hoverBtn = ""
+	e.buttonBoxes = make(map[string]image.Rectangle, len(buttons))
+
+	if wrap {
+		barH += rowH + gapX
+	}
+	gtx.Constraints.Min.Y = barH
+	gtx.Constraints.Max.Y = barH
+	paintRect(gtx, gtx.Constraints.Max, theme.Surface)
+
+	// 1px hairline on top separates it from the grid, the same way the filter
+	// row has one below.
+	line := op.Offset(image.Pt(0, 0)).Push(gtx.Ops)
+	hr := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, 1)}.Push(gtx.Ops)
+	paintRect(gtx, image.Pt(gtx.Constraints.Max.X, 1), theme.Border)
+	hr.Pop()
+	line.Pop()
+
+	// Geometry for the chosen mode.
+	fieldY, fieldX, fieldW := (barH-rowH)/2, 0, 0
+	btnY, btnX := (barH-rowH)/2, padX
+	if wrap {
+		fieldY = 0
+		fieldX = padX
+		fieldW = inner
+		btnY = rowH + gapX
+	} else {
+		fieldX = padX + labelW + gapX
+		fieldW = max(oneRowFieldW, gtx.Dp(unit.Dp(120)))
+		btnX = padX + inner - btnTotal
+	}
+
+	// The label sits on the field's row, whether that is the top or the bottom.
+	lab := op.Offset(image.Pt(padX, fieldY)).Push(gtx.Ops)
+	if wrap {
+		// The field needs the full width on its own row, so the label moves above
+		// it rather than stealing any.
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: rowLabel, face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextDim, w: inner, h: 0,
+		})
+	} else {
+		drawClippedLabel(gtx, mt, labelOpts{
+			txt: rowLabel, face: font.Font{}, size: theme.SizeCaption,
+			color: theme.TextDim, w: labelW, h: rowH,
+		})
+	}
 	lab.Pop()
 
 	// Middle: the input field. It takes all remaining width, so it is the
 	// obvious primary target.
-	fieldX := padX + labelW + gapX
-	fieldW := inner - labelW - btnTotal - gapX*2
-	fieldW = max(fieldW, gtx.Dp(unit.Dp(120)))
-
-	field := op.Offset(image.Pt(fieldX, (gtx.Dp(EditorBarH)-rowH)/2)).Push(gtx.Ops)
+	field := op.Offset(image.Pt(fieldX, fieldY)).Push(gtx.Ops)
+	e.fieldBox = image.Rect(fieldX, fieldY, fieldX+fieldW, fieldY+rowH)
 	e.input(gtx, mt, p, fieldW, rowH)
 	field.Pop()
 
-	// Right: the actions.
-	btnX := padX + inner - btnTotal
+	// The actions.
 	for _, b := range buttons {
-		off := op.Offset(image.Pt(btnX, (gtx.Dp(EditorBarH)-rowH)/2)).Push(gtx.Ops)
+		off := op.Offset(image.Pt(btnX, btnY)).Push(gtx.Ops)
 		clicked := e.button(gtx, mt, b.c, b.label, btnW, rowH, b.on, b.danger)
 		if b.c.Hovered() {
 			e.hoverBtn = b.label
 		}
+		e.buttonBoxes[b.label] = image.Rect(btnX, btnY, btnX+btnW, btnY+rowH)
 		off.Pop()
 		if clicked && b.on {
 			switch b.label {
@@ -340,6 +386,16 @@ func (e *EditorBar) button(gtx layout.Context, mt *material.Theme, click *widget
 // Dirty reports whether the field differs from the value it was synced to. The
 // bar's buttons key off this, so a plain load does not offer a Save that would
 // rewrite the row unchanged.
+// FieldBox is the field's rectangle in bar-local coordinates, and ButtonBoxes
+// the buttons'. Exported for the headless end-to-end tests: the field being
+// covered by the buttons is a layout fact that no click-based test can establish,
+// because a click on the grid focuses the field as well. Comparing the two
+// rectangles is the direct check.
+func (e *EditorBar) FieldBox() image.Rectangle { return e.fieldBox }
+
+// ButtonBoxes maps each button label to its bar-local rectangle.
+func (e *EditorBar) ButtonBoxes() map[string]image.Rectangle { return e.buttonBoxes }
+
 // HoveredButton names the bar button the pointer is over, or "" when it is over
 // none of them. Exported for the headless end-to-end tests: the buttons are laid
 // out from the right edge using token-derived offsets, so a test hardcoding a
