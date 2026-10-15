@@ -54,21 +54,7 @@ func (c *Conn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
 		if err := rows.Scan(ptrs...); err != nil {
 			return nil, fmt.Errorf("page %s: scan row: %w", q.Table, err)
 		}
-		row := make([][]byte, len(vals))
-		for i, v := range vals {
-			cell, ok := v.([]byte)
-			if !ok {
-				// Driver may hand back non-slice types for some affinities;
-				// normalize through fmt for safety rather than panic at paint.
-				if v == nil {
-					continue // NULL => nil cell
-				}
-				row[i] = []byte(fmt.Sprintf("%v", v))
-				continue
-			}
-			row[i] = cell
-		}
-		page.Rows = append(page.Rows, row)
+		page.Rows = append(page.Rows, normalizeRow(vals))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("page %s: iterate: %w", q.Table, err)

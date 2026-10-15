@@ -1,0 +1,15 @@
+{
+	"fixed": {
+		"file_version": "0.1.0"
+	},
+	"info": {
+		"0000": {
+			"ProductVersion": "0.1.0",
+			"CompanyName": "FastView",
+			"FileDescription": "A fast database viewer for SQLite and Postgres",
+			"LegalCopyright": "© 2026, FastView",
+			"ProductName": "FastView",
+			"Comments": "Native desktop database viewer"
+		}
+	}
+}

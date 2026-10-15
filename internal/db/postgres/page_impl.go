@@ -84,18 +84,7 @@ func (c *Conn) Page(ctx context.Context, q db.PageQuery) (*db.Page, error) {
 			rows.Close()
 			return nil, fmt.Errorf("page %s: scan row: %w", q.Table, err)
 		}
-		row := make([][]byte, len(vals))
-		for i, v := range vals {
-			if v == nil {
-				continue // NULL => nil cell
-			}
-			if b, ok := v.([]byte); ok {
-				row[i] = b
-				continue
-			}
-			row[i] = []byte(fmt.Sprintf("%v", v))
-		}
-		page.Rows = append(page.Rows, row)
+		page.Rows = append(page.Rows, normalizeRow(vals))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("page %s: iterate: %w", q.Table, err)

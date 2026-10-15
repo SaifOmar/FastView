@@ -1,6 +1,11 @@
 .docs/
 bin/
 
-# Intermediate Windows resource file; the compiled .syso next to it is
-# committed, this one is not.
-cmd/fastview/fastview.res
+# Frontend build artifacts and dependencies
+frontend/node_modules/
+frontend/dist/
+frontend/bindings/
+
+# Generated at build time by build/windows:Taskfile.yml and removed afterwards;
+# a failed build can leave one behind.
+*.syso

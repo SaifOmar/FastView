@@ -83,6 +83,25 @@ func ExportCSV(
 	}
 }
 
+// WriteRows writes a header plus an in-memory result set: RFC4180, same rules
+// as ExportCSV. It exists for the selection export, where the rows to write are
+// the ones already in the grid rather than a stream to re-read — re-reading
+// them would need a dialect-specific WHERE ... IN, and a selection is by
+// definition bounded by what the user could see.
+func WriteRows(w io.Writer, columns []db.Column, rows [][][]byte) (int64, error) {
+	var buf bytes.Buffer
+	if err := writeHeader(&buf, columns); err != nil {
+		return 0, err
+	}
+	for _, row := range rows {
+		writeRow(&buf, row)
+	}
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		return 0, fmt.Errorf("csv write: %w", err)
+	}
+	return int64(len(rows)), nil
+}
+
 func writeHeader(w *bytes.Buffer, columns []db.Column) error {
 	row := make([][]byte, len(columns))
 	for i, c := range columns {
