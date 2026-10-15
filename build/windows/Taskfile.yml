@@ -25,7 +25,6 @@ tasks:
             ref: .DEV
           EXTRA_TAGS:
             ref: .EXTRA_TAGS
-      - task: common:generate:icons
     cmds:
       - task: generate:syso
         vars:

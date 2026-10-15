@@ -37,5 +37,6 @@ tasks:
   icons:
     summary: Regenerates the Windows icon and the Linux desktop entry from appicon.png
     cmds:
+      - mkdir -p build/darwin
       - task: common:generate:icons
       - task: linux:generate:dotdesktop

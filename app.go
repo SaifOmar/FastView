@@ -37,6 +37,10 @@ type App struct {
 	recents *core.Recents
 	config  *core.Store
 	wails   *application.App
+
+	// emitFn is where events go when there is no GUI runtime to deliver them,
+	// which is how the tests observe a session's output.
+	emitFn core.EmitFunc
 }
 
 // PGConfig is the Postgres connect form as the frontend sends it.
@@ -82,6 +86,10 @@ func (a *App) attach(app *application.App) { a.wails = app }
 func (a *App) emit(name string, data any) {
 	if a.wails != nil {
 		a.wails.Event.Emit(name, data)
+		return
+	}
+	if a.emitFn != nil {
+		a.emitFn(name, data)
 	}
 }
 
@@ -310,13 +318,15 @@ func (a *App) RunQuery(id, stmt string) error {
 	return s.RunQuery(stmt)
 }
 
-// UpdateCell writes one cell, addressed by the row's primary key.
-func (a *App) UpdateCell(id, pkCol string, pkVal *string, col string, val *string) error {
+// UpdateCell writes one cell, addressed by the row's primary key. advance moves
+// the grid's cursor once the reload lands: 1 for Enter committing downward, -1
+// for Shift+Tab, 0 to leave it where it was.
+func (a *App) UpdateCell(id, pkCol string, pkVal *string, col string, val *string, advance int) error {
 	s, err := a.session(id)
 	if err != nil {
 		return err
 	}
-	return s.UpdateCell(pkCol, cellBytes(pkVal), cellBytes(val), col)
+	return s.UpdateCell(pkCol, cellBytes(pkVal), cellBytes(val), col, advance)
 }
 
 // InsertRow writes a row the user filled in. Columns left out keep their

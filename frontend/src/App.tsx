@@ -1,121 +1,708 @@
-import { useState, useEffect, useRef } from 'react'
-import {Events, WML} from "@wailsio/runtime";
-import {GreetService} from "../bindings/changeme";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-// Show the actual Wails version this project was generated against.
-const wailsVersion = "v3.0.0-beta.28";
+import { CellViewer, RowDetail, Statusbar } from "./components/panels";
+import { ConnectView } from "./components/ConnectView";
+import { ConfirmDialog, ContextMenu, type MenuItem } from "./components/overlays";
+import { EditorBar } from "./components/EditorBar";
+import { FilterBar } from "./components/FilterBar";
+import { Grid, type CellClick, type MenuRequest } from "./components/Grid";
+import { QueryConsole } from "./components/QueryConsole";
+import { Sidebar } from "./components/Sidebar";
+import { TabBar, type Tab } from "./components/TabBar";
+import { Toolbar } from "./components/Toolbar";
+import { Events_, api, copyToClipboard, errorText, onSession } from "./lib/api";
+import { visibleRowCount } from "./lib/columns";
+import { parseFieldValue } from "./lib/fields";
+import { tsv, tsvRows } from "./lib/format";
+import { resolveKey, shouldPreventDefault, type Action, type Zone } from "./lib/keys";
+import { clampCol, clampRow } from "./lib/selection";
+import {
+  cellAt,
+  columnAt,
+  newSession,
+  reducer,
+  type Action as SessionAction,
+  type SessionState,
+  type WireCatalog,
+  type WireColumn,
+  type WireError,
+  type WirePage,
+  type WireStatus,
+  type WireStream,
+} from "./state/session";
 
-function App() {
-  const [name, setName] = useState<string>('');
-  const [time, setTime] = useState<string>('Listening for Time event...');
+type Session = { id: string; state: SessionState };
 
-  const titleNameRef = useRef<HTMLSpanElement | null>(null);
-  const toastRef = useRef<HTMLDivElement | null>(null);
-  const resultRef = useRef<HTMLSpanElement | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+const STATUS_MS = 6000;
+const ZONES: Zone[] = ["toolbar", "sidebar", "grid", "filter"];
+const TOOLBAR_ACTIONS = ["open", "export", "refresh", "detail", "insert", "delete"] as const;
 
-  // Crossfade the framework word in the heading ("Wails + React") to the name
-  // the user entered ("Wails + <name>"): the old word fades out while the new one
-  // fades in over the same spot.
-  const swapTitleName = (name: string) => {
-    const titleNameElement = titleNameRef.current;
-    if (!titleNameElement) {
+export default function App() {
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [active, setActive] = useState("");
+  const [recents, setRecents] = useState<Awaited<ReturnType<typeof api.recents>>>([]);
+  const [zone, setZone] = useState<Zone>("grid");
+  const [toolbarCursor, setToolbarCursor] = useState(0);
+  const [nodeCursor, setNodeCursor] = useState("");
+  const [menu, setMenu] = useState<(MenuRequest & { items: MenuItem[] }) | null>(null);
+  const [confirm, setConfirm] = useState<{ title: string; message: string; run: () => void } | null>(null);
+  const [viewer, setViewer] = useState<{ row: number; col: number } | null>(null);
+  const [theme, setTheme] = useState(() => localStorage.getItem("fastview.theme") ?? "dark");
+
+  const sessionsRef = useRef<Session[]>([]);
+  sessionsRef.current = sessions;
+  /**
+   * Events for a session that does not exist yet are buffered rather than
+   * dropped. The catalog lands the instant the connection opens, which is
+   * before the tab that will hold it has been created.
+   */
+  const buffered = useRef(new Map<string, SessionAction[]>());
+
+  const dispatch = useCallback((id: string, action: SessionAction) => {
+    if (!sessionsRef.current.some((s) => s.id === id)) {
+      const held = buffered.current.get(id) ?? [];
+      held.push(action);
+      buffered.current.set(id, held);
       return;
     }
-    const current = titleNameElement.querySelector('.title-name-text:not(.is-outgoing)');
-    if (!current || current.textContent === name) {
-      return;
-    }
-    const incoming = document.createElement('span');
-    incoming.className = 'title-name-text is-entering';
-    incoming.textContent = name;
-    current.classList.add('is-outgoing');
-    titleNameElement.appendChild(incoming);
-    // Force a reflow so the transitions run from the starting state.
-    void incoming.offsetWidth;
-    incoming.classList.remove('is-entering');
-    current.classList.add('is-leaving');
-    current.addEventListener('transitionend', () => current.remove(), {once: true});
-  };
-
-  // Pop the toast with the message Go returned, then auto-dismiss it.
-  const showToast = (message: string) => {
-    if (resultRef.current) {
-      resultRef.current.innerText = message;
-    }
-    if (toastRef.current) {
-      toastRef.current.classList.add('is-visible');
-    }
-    clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      if (toastRef.current) {
-        toastRef.current.classList.remove('is-visible');
-      }
-    }, 4000);
-  };
-
-  const doGreet = () => {
-    let n = name || 'anonymous';
-    swapTitleName(n);
-    GreetService.Greet(n).then(showToast).catch(console.error);
-  };
-
-  useEffect(() => {
-    Events.On('time', (timeValue: any) => {
-      // On a narrow screen the full RFC1123 stamp is too wide for the footer, so
-      // show just the clock time there (matching the CSS breakpoint).
-      const full = timeValue.data;
-      const compact = (full.match(/\d{1,2}:\d{2}:\d{2}/) || [full])[0];
-      setTime(window.matchMedia('(max-width: 640px)').matches ? compact : full);
-    });
-    // Reload WML so it picks up the wml tags
-    WML.Reload();
+    setSessions((all) => all.map((s) => (s.id === id ? { ...s, state: reducer(s.state, action) } : s)));
   }, []);
 
+  const current = sessions.find((s) => s.id === active)?.state;
+
+  // ---- tabs --------------------------------------------------------------
+
+  const addTab = useCallback((id: string, label: string, kind: string) => {
+    setSessions((all) => {
+      if (all.some((s) => s.id === id)) return all;
+      let state = newSession(id, kind, label);
+      const held = buffered.current.get(id) ?? [];
+      buffered.current.delete(id);
+      for (const action of held) state = reducer(state, action);
+      return [...all, { id, state }];
+    });
+    setActive(id);
+    setZone("sidebar");
+  }, []);
+
+  const newTab = useCallback((): string => {
+    const id = `local-${Date.now()}`;
+    addTab(id, "New tab", "none");
+    return id;
+  }, [addTab]);
+
+  const closeTab = useCallback(
+    (id: string) => {
+      void api.closeSession(id).catch(() => {});
+      setSessions((all) => {
+        const rest = all.filter((s) => s.id !== id);
+        if (id === active) setActive(rest[rest.length - 1]?.id ?? "");
+        return rest;
+      });
+    },
+    [active],
+  );
+
+  const status = useCallback(
+    (id: string, text: string, error: boolean) => {
+      dispatch(id, { type: "status", payload: { session: id, text, isError: error } });
+    },
+    [dispatch],
+  );
+
+  // ---- backend events ----------------------------------------------------
+
+  useEffect(() => {
+    const offs = [
+      onSession<WireCatalog>(Events_.catalog, (p) => dispatch(p.session, { type: "catalog", payload: p })),
+      onSession<WireStream>(Events_.stream, (p) => dispatch(p.session, { type: "stream", payload: p })),
+      onSession<WirePage>(Events_.page, (p) => dispatch(p.session, { type: "page", payload: p })),
+      onSession<WireError>(Events_.error, (p) => dispatch(p.session, { type: "streamError", payload: p })),
+      onSession<WireStatus>(Events_.status, (p) => dispatch(p.session, { type: "status", payload: p })),
+      onSession<{ session: string; columns: WireColumn[] }>(Events_.columns, (p) =>
+        dispatch(p.session, { type: "queryColumns", columns: p.columns }),
+      ),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [dispatch]);
+
+  // A status message fades on its own, as the old statusbar did.
+  useEffect(() => {
+    if (!current?.status?.text) return;
+    const t = window.setTimeout(
+      () =>
+        dispatch(current.id, {
+          type: "status",
+          payload: { session: current.id, text: "", isError: false },
+        }),
+      STATUS_MS,
+    );
+    return () => window.clearTimeout(t);
+  }, [current?.status, current?.id, dispatch]);
+
+  // A database named on the command line opens as the first tab.
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void (async () => {
+      setRecents(await api.recents());
+      const arg = await api.startupArg();
+      if (arg === "") {
+        newTab();
+        return;
+      }
+      try {
+        const res = await api.openSQLite(arg);
+        addTab(res.id, res.label, res.kind);
+        setRecents(await api.recents());
+      } catch (err) {
+        const id = newTab();
+        status(id, errorText(err), true);
+      }
+    })();
+  }, [addTab, newTab, status]);
+
+  useEffect(() => {
+    const applied =
+      theme === "system" ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : theme;
+    document.documentElement.dataset.theme = applied;
+    localStorage.setItem("fastview.theme", theme);
+  }, [theme]);
+
+  // ---- actions -----------------------------------------------------------
+
+  const fieldRef = useRef<HTMLInputElement | null>(null);
+  const filterRef = useRef<HTMLInputElement | null>(null);
+  const viewportH = useRef(600);
+
+  const pickNode = useCallback(
+    (s: SessionState, key: string) => {
+      dispatch(s.id, { type: "selectNode", key });
+      setNodeCursor(key);
+      setZone("sidebar");
+      void api.selectNode(s.id, key).catch((err) => status(s.id, errorText(err), true));
+    },
+    [dispatch, status],
+  );
+
+  const selectCell = useCallback(
+    (s: SessionState, click: CellClick) => {
+      setZone("grid");
+      if (click.col >= 0) {
+        dispatch(s.id, { type: "setCursor", row: click.row, col: click.col });
+      } else {
+        dispatch(s.id, { type: "selectRow", row: click.row, extend: click.extend, toggle: click.toggle });
+      }
+    },
+    [dispatch],
+  );
+
+  const save = useCallback(
+    (s: SessionState, advance: number) => {
+      const column = columnAt(s, s.col);
+      if (!column) {
+        status(s.id, "select a column to save", true);
+        return;
+      }
+      const parsed = parseFieldValue(s.field, column.nullable);
+      if (parsed.notNull) {
+        dispatch(s.id, { type: "editorError", text: `${column.name} is NOT NULL` });
+        status(s.id, `${column.name} is NOT NULL; NULL is not allowed`, true);
+        return;
+      }
+      dispatch(s.id, { type: "clearEditor" });
+
+      // A row being filled in is written from everything typed into it, not
+      // from one cell: the user may have moved across several columns first.
+      if (s.pendingRow >= 0) {
+        const values = { ...s.pendingValues, [column.name]: parsed.value };
+        dispatch(s.id, { type: "discardInsert" });
+        void api.insertRow(s.id, Object.keys(values), Object.values(values)).catch((err) =>
+          status(s.id, errorText(err), true),
+        );
+        return;
+      }
+      const node = s.node;
+      if (!node) return;
+      const pkIdx = node.columns.findIndex((c) => c.name === node.pkCol);
+      const pkVal = pkIdx >= 0 ? cellAt(s, s.selRow, pkIdx) : null;
+      void api
+        .updateCell(s.id, node.pkCol, pkVal, column.name, parsed.value, advance)
+        .catch((err) => status(s.id, errorText(err), true));
+    },
+    [dispatch, status],
+  );
+
+  const revert = useCallback(
+    (s: SessionState) => {
+      if (s.pendingRow >= 0) {
+        dispatch(s.id, { type: "discardInsert" });
+        void api.endInsert(s.id).catch(() => {});
+        return;
+      }
+      dispatch(s.id, { type: "clearEditor" });
+    },
+    [dispatch],
+  );
+
+  const deleteSelected = useCallback(
+    (s: SessionState) => {
+      // An unfinished row was never written, so there is nothing to delete and
+      // nothing to confirm: asking would be a lie about the database.
+      if (s.pendingRow >= 0) {
+        revert(s);
+        return;
+      }
+      const node = s.node;
+      if (!node || s.selRow < 0) {
+        status(s.id, "select a row first", true);
+        return;
+      }
+      const pkIdx = node.columns.findIndex((c) => c.name === node.pkCol);
+      const refs = (s.selection.length > 0 ? s.selection : [s.selRow])
+        .filter((r) => r >= 0 && r < s.rows.length)
+        .map((r) => ({ col: node.pkCol, val: cellAt(s, r, pkIdx) }));
+      if (refs.length === 0) {
+        status(s.id, "select a row first", true);
+        return;
+      }
+      setConfirm({
+        title:
+          refs.length > 1 ? `Delete ${refs.length} rows from ${node.name}?` : `Delete this row from ${node.name}?`,
+        message: "This cannot be undone.",
+        run: () => void api.deleteRows(s.id, refs).catch((err) => status(s.id, errorText(err), true)),
+      });
+    },
+    [revert, status],
+  );
+
+  const insertRow = useCallback(
+    (s: SessionState) => {
+      if (!s.node) return;
+      void api
+        .beginInsert(s.id)
+        .then((row) => {
+          dispatch(s.id, { type: "beginInsert", row });
+          setZone("grid");
+          fieldRef.current?.focus();
+        })
+        .catch((err) => status(s.id, errorText(err), true));
+    },
+    [dispatch, status],
+  );
+
+  const applyFilter = useCallback(
+    (s: SessionState, fragment: string) => {
+      dispatch(s.id, { type: "filterText", text: fragment });
+      void api
+        .setFilter(s.id, fragment)
+        .then(() => dispatch(s.id, { type: "applyFilter", text: fragment }))
+        .catch((err) => {
+          dispatch(s.id, { type: "filterError", text: errorText(err) });
+          status(s.id, errorText(err), true);
+        });
+    },
+    [dispatch, status],
+  );
+
+  const sortBy = useCallback(
+    (s: SessionState, col: string) => {
+      dispatch(s.id, { type: "toggleSort", col });
+      // The reducer decided the direction; send the same answer to the backend,
+      // because it is what will build the SQL.
+      const dir = s.sortCol === col ? (s.sortDir === 1 ? 2 : 0) : 1;
+      void api.setSort(s.id, col, dir).catch((err) => status(s.id, errorText(err), true));
+    },
+    [dispatch, status],
+  );
+
+  const exportCsv = useCallback(
+    (s: SessionState) => {
+      const many = s.selection.length > 1;
+      const rows = many ? s.selection.map((r) => s.rows[r]).filter(Boolean) : [];
+      void api.exportCSV(s.id, s.node?.name ?? "export", many ? rows : []).catch((err) =>
+        status(s.id, errorText(err), true),
+      );
+    },
+    [status],
+  );
+
+  const copy = useCallback((s: SessionState, what: "cell" | "row") => {
+    const row = s.rows[s.selRow];
+    if (!row) return;
+    if (what === "cell") {
+      void copyToClipboard(cellAt(s, s.selRow, s.col >= 0 ? s.col : 0) ?? "");
+      return;
+    }
+    const rows = (s.selection.length > 1 ? s.selection : [s.selRow]).map((r) => s.rows[r]).filter(Boolean);
+    void copyToClipboard(rows.length > 1 ? tsvRows(rows) : tsv(row));
+  }, []);
+
+  const enabled = useMemo<Record<string, boolean>>(() => {
+    const s = current;
+    const hasRow = !!s && s.selRow >= 0 && s.selRow < s.rows.length;
+    const data = s?.mode === "data";
+    return {
+      open: true,
+      export: data && !!s?.node,
+      refresh: data && !!s?.node,
+      detail: data && hasRow,
+      insert: data && hasRow && !!s?.node?.writable,
+      delete: data && hasRow && !!s?.node?.writable,
+    };
+  }, [current]);
+
+  const activateToolbar = useCallback(
+    (name: string) => {
+      const s = current;
+      if (!s) return;
+      switch (name) {
+        case "open":
+          newTab();
+          break;
+        case "export":
+          if (enabled.export) exportCsv(s);
+          else status(s.id, "select a table first", true);
+          break;
+        case "refresh":
+          void api.refresh(s.id).catch((err) => status(s.id, errorText(err), true));
+          break;
+        case "detail":
+          dispatch(s.id, { type: "toggleDetail" });
+          break;
+        case "insert":
+          insertRow(s);
+          break;
+        case "delete":
+          deleteSelected(s);
+          break;
+        case "data":
+          dispatch(s.id, { type: "mode", mode: "data" });
+          break;
+        case "query":
+          dispatch(s.id, { type: "mode", mode: "query" });
+          break;
+      }
+    },
+    [current, deleteSelected, dispatch, enabled.export, exportCsv, insertRow, newTab, status],
+  );
+
+  const runAction = useCallback(
+    (action: Action, s: SessionState) => {
+      const rowCount = s.rows.length;
+      switch (action) {
+        case "cycleZone":
+          setZone((z) => ZONES[(ZONES.indexOf(z) + 1) % ZONES.length]);
+          break;
+        case "open":
+          newTab();
+          break;
+        case "focusFilter":
+          setZone("filter");
+          filterRef.current?.focus();
+          break;
+        case "export":
+          activateToolbar("export");
+          break;
+        case "refresh":
+          activateToolbar("refresh");
+          break;
+        case "toolbarNext":
+          setToolbarCursor((c) => (c + 1) % TOOLBAR_ACTIONS.length);
+          break;
+        case "toolbarPrev":
+          setToolbarCursor((c) => (c + TOOLBAR_ACTIONS.length - 1) % TOOLBAR_ACTIONS.length);
+          break;
+        case "activateToolbar":
+          activateToolbar(TOOLBAR_ACTIONS[toolbarCursor]);
+          break;
+        case "nodeDown":
+        case "nodeUp":
+        case "nodeHome":
+        case "nodeEnd": {
+          const keys = s.nodes.map((n) => n.key);
+          if (keys.length === 0) break;
+          const at = keys.indexOf(nodeCursor);
+          let next = at;
+          if (action === "nodeDown") next = Math.min(at + 1, keys.length - 1);
+          if (action === "nodeUp") next = at <= 0 ? 0 : at - 1;
+          if (action === "nodeHome") next = 0;
+          if (action === "nodeEnd") next = keys.length - 1;
+          if (at === -1) next = 0;
+          setNodeCursor(keys[next]);
+          break;
+        }
+        case "nodeExpand":
+        case "nodeCollapse":
+          // Groups collapse by click; the tree is flat, so there is nothing to
+          // expand from the keyboard. The keys are still bound so they are not
+          // dead in the map.
+          break;
+        case "nodeActivate":
+          if (nodeCursor) pickNode(s, nodeCursor);
+          break;
+        case "rowDown":
+          dispatch(s.id, { type: "setCursor", row: clampRow(s.selRow, 1, rowCount), col: s.col });
+          break;
+        case "rowUp":
+          dispatch(s.id, { type: "setCursor", row: clampRow(s.selRow, -1, rowCount), col: s.col });
+          break;
+        case "rowPageDown":
+          dispatch(s.id, {
+            type: "setCursor",
+            row: clampRow(s.selRow, visibleRowCount(viewportH.current), rowCount),
+            col: s.col,
+          });
+          break;
+        case "rowPageUp":
+          dispatch(s.id, {
+            type: "setCursor",
+            row: clampRow(s.selRow, -visibleRowCount(viewportH.current), rowCount),
+            col: s.col,
+          });
+          break;
+        case "rowHome":
+          dispatch(s.id, { type: "setCursor", row: rowCount > 0 ? 0 : -1, col: s.col });
+          break;
+        case "rowEnd":
+          dispatch(s.id, { type: "setCursor", row: rowCount - 1, col: s.col });
+          break;
+        case "colRight":
+          dispatch(s.id, { type: "setCursor", row: s.selRow, col: clampCol(s.col, 1, s.node?.columns.length ?? 0) });
+          break;
+        case "colLeft":
+          dispatch(s.id, { type: "setCursor", row: s.selRow, col: clampCol(s.col, -1, s.node?.columns.length ?? 0) });
+          break;
+        case "beginEdit":
+          fieldRef.current?.focus();
+          fieldRef.current?.select();
+          break;
+        case "insertRow":
+          if (s.busy) status(s.id, "wait for the current write to finish", true);
+          else insertRow(s);
+          break;
+        case "deleteRows":
+          if (s.busy) status(s.id, "wait for the current write to finish", true);
+          else deleteSelected(s);
+          break;
+        case "rowDetail":
+          if (s.selRow >= 0) dispatch(s.id, { type: "toggleDetail" });
+          break;
+        case "copyCell":
+          copy(s, "cell");
+          break;
+        case "copyRow":
+          copy(s, "row");
+          break;
+        case "saveCell":
+          save(s, 1);
+          break;
+        case "revertCell":
+          revert(s);
+          break;
+        case "dismiss":
+          if (menu) setMenu(null);
+          else if (s.pendingRow >= 0) revert(s);
+          else applyFilter(s, s.filter);
+          break;
+      }
+    },
+    [
+      activateToolbar,
+      applyFilter,
+      copy,
+      deleteSelected,
+      dispatch,
+      insertRow,
+      menu,
+      newTab,
+      nodeCursor,
+      pickNode,
+      revert,
+      save,
+      status,
+      toolbarCursor,
+    ],
+  );
+
+  // ---- keyboard ----------------------------------------------------------
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const s = current;
+      if (!s) return;
+      const target = e.target as HTMLElement | null;
+      const action = resolveKey(e, {
+        zone,
+        editorFocused: target === fieldRef.current,
+        filterFocused: target === filterRef.current,
+        dialogOpen: confirm !== null,
+        menuOpen: menu !== null,
+      });
+      if (shouldPreventDefault(e)) e.preventDefault();
+      if (!action) return;
+      e.preventDefault();
+      runAction(action, s);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirm, current, menu, runAction, zone]);
+
+  const openMenu = useCallback(
+    (s: SessionState, req: MenuRequest) => {
+      const node = s.node;
+      const column = node?.columns[req.col];
+      const rowOk = req.row >= 0 && req.row < s.rows.length;
+      const writable = s.mode === "data" && !!node?.writable;
+      const items: MenuItem[] = [
+        {
+          label: "Edit cell",
+          shortcut: "F2",
+          disabled: !writable || !column?.editable,
+          action: () => {
+            dispatch(s.id, { type: "setCursor", row: req.row, col: req.col });
+            setZone("grid");
+            fieldRef.current?.focus();
+            fieldRef.current?.select();
+          },
+        },
+        { label: "Copy cell", shortcut: "Ctrl+C", disabled: !rowOk, action: () => copy(s, "cell") },
+        { label: "Copy row", shortcut: "Shift+Ctrl+C", disabled: !rowOk, action: () => copy(s, "row") },
+        { label: "View cell", disabled: !rowOk, action: () => setViewer({ row: req.row, col: req.col }) },
+        { label: "Row info", action: () => dispatch(s.id, { type: "toggleDetail" }) },
+        { label: "Insert row", shortcut: "Ctrl+I", disabled: !writable, action: () => insertRow(s) },
+        {
+          label: s.selection.length > 1 ? `Delete ${s.selection.length} rows` : "Delete row",
+          shortcut: "Del",
+          disabled: !writable,
+          danger: true,
+          action: () => deleteSelected(s),
+        },
+      ];
+      setMenu({ ...req, items });
+    },
+    [copy, deleteSelected, dispatch, insertRow],
+  );
+
+  // ---- render ------------------------------------------------------------
+
+  const tabs: Tab[] = sessions.map((s) => ({
+    id: s.id,
+    label: s.state.label || "New tab",
+    connected: s.state.nodes.length > 0,
+  }));
+
+  const connected = current && current.nodes.length > 0;
+
   return (
-    <>
-      <main className="container">
-        <header className="brand">
-          <a className="brand-mark" data-wml-openURL="https://v3.wails.io" aria-label="Wails website">
-            <img src="/wails.png" className="brand-logo" alt="Wails logo"/>
-          </a>
-          <a className="brand-badge" data-wml-openURL="https://reactjs.org" aria-label="React">
-            <img src="/react.svg" alt="React logo"/>
-          </a>
-        </header>
+    <div className="app">
+      <TabBar tabs={tabs} active={active} onSelect={setActive} onNew={newTab} onClose={closeTab} />
 
-        <h1 className="title"><span className="title-accent">Wails +</span> <span className="title-name" ref={titleNameRef}><span className="title-name-text">React</span></span></h1>
-        <p className="subtitle">Build beautiful cross-platform apps with Go and React.</p>
+      {!current ? null : (
+        <>
+          {connected ? (
+            <Toolbar
+              state={current}
+              theme={theme}
+              onTheme={setTheme}
+              enabled={enabled}
+              cursor={toolbarCursor}
+              onActivate={activateToolbar}
+            />
+          ) : null}
 
-        <div className="greet">
-          <div className="input-box">
-            <svg className="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-            <input aria-label="input" className="input" value={name} onChange={(e) => setName(e.target.value)} type="text" placeholder="Your name" autoComplete="off"/>
-            <button aria-label="greet-btn" className="btn" onClick={doGreet}>Greet
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-            </button>
-          </div>
-        </div>
-      </main>
+          {!connected ? (
+            <ConnectView
+              recents={recents}
+              onOpened={(res) => {
+                addTab(res.id, res.label, res.kind);
+                void api.recents().then(setRecents);
+              }}
+              onStatus={(text, error) => status(current.id, text, error)}
+            />
+          ) : (
+            <div className="body">
+              <Sidebar state={current} cursorKey={nodeCursor} onPick={(key) => pickNode(current, key)} />
 
-      <hr className="footer-divider"/>
-      <footer className="footer">
-        <span className="footer-version"><span>{wailsVersion}</span></span>
-        <span className="footer-time">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          <span>{time}</span>
-        </span>
-        <a className="footer-docs" data-wml-openURL="https://v3.wails.io" aria-label="Wails documentation">Docs
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>
-        </a>
-      </footer>
+              <div className="main">
+                {current.mode === "data" ? (
+                  <FilterBar
+                    ref={filterRef}
+                    state={current}
+                    onText={(text) => dispatch(current.id, { type: "filterText", text })}
+                    onApply={(text) => applyFilter(current, text)}
+                  />
+                ) : (
+                  <QueryConsole
+                    state={current}
+                    onSql={(sql) => dispatch(current.id, { type: "querySql", sql })}
+                    onStatus={(text, error) => status(current.id, text, error)}
+                  />
+                )}
 
-      <div className="toast" ref={toastRef} role="status" aria-live="polite">
-        <span className="toast-label">From Go</span>
-        <span aria-label="result" className="toast-msg" ref={resultRef}></span>
-      </div>
-    </>
-  )
+                <Grid
+                  state={current}
+                  focused={zone === "grid"}
+                  page={1}
+                  onViewport={(h) => {
+                    viewportH.current = h;
+                  }}
+                  onSelect={(click) => selectCell(current, click)}
+                  onOpenMenu={(req) => openMenu(current, req)}
+                  onSort={(col) => sortBy(current, col)}
+                  onResize={(widths) => dispatch(current.id, { type: "widths", widths })}
+                  onRetry={() => void api.refresh(current.id)}
+                />
+
+                {current.mode === "data" ? (
+                  <EditorBar
+                    state={current}
+                    focused={zone === "grid"}
+                    onChange={(text) => dispatch(current.id, { type: "editor", text })}
+                    onSave={(advance) => save(current, advance)}
+                    onRevert={() => revert(current)}
+                    onDelete={() => deleteSelected(current)}
+                    onFocusRef={(el) => {
+                      fieldRef.current = el;
+                    }}
+                  />
+                ) : null}
+              </div>
+
+              {current.showDetail ? (
+                <RowDetail state={current} onClose={() => dispatch(current.id, { type: "toggleDetail" })} />
+              ) : null}
+            </div>
+          )}
+
+          <Statusbar state={current} />
+        </>
+      )}
+
+      {menu ? <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} /> : null}
+
+      {confirm ? (
+        <ConfirmDialog
+          title={confirm.title}
+          message={confirm.message}
+          confirmLabel="Delete"
+          onConfirm={() => {
+            confirm.run();
+            setConfirm(null);
+          }}
+          onCancel={() => setConfirm(null)}
+        />
+      ) : null}
+
+      {viewer && current?.node ? (
+        <CellViewer
+          cell={cellAt(current, viewer.row, viewer.col)}
+          encoding={current.node.columns[viewer.col]?.encoding ?? "text"}
+          column={current.node.columns[viewer.col]?.name ?? ""}
+          onClose={() => setViewer(null)}
+        />
+      ) : null}
+    </div>
+  );
 }
-
-export default App

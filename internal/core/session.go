@@ -501,8 +501,10 @@ func (s *Session) EndInsert() bool {
 	return true
 }
 
-// UpdateCell writes one cell, addressed by the row's primary key.
-func (s *Session) UpdateCell(pkCol string, pkVal, val []byte, col string) error {
+// UpdateCell writes one cell, addressed by the row's primary key. advance moves
+// the grid's cursor once the reload lands: 1 for Enter committing downward, -1 for
+// Shift+Tab, 0 to leave it alone.
+func (s *Session) UpdateCell(pkCol string, pkVal, val []byte, col string, advance int) error {
 	s.mu.Lock()
 	node, w, err := s.writeTargetLocked(pkCol, col)
 	if err != nil {
@@ -514,7 +516,7 @@ func (s *Session) UpdateCell(pkCol string, pkVal, val []byte, col string) error 
 
 	s.runWrite(ctx, done, "update", func(ctx context.Context) error {
 		return w.UpdateCell(ctx, NodeKey(node), pkCol, pkVal, col, val)
-	}, SelectKeep, 0)
+	}, SelectKeep, advance)
 	return nil
 }
 

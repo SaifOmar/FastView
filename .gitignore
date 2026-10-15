@@ -9,3 +9,4 @@ frontend/bindings/
 # Generated at build time by build/windows:Taskfile.yml and removed afterwards;
 # a failed build can leave one behind.
 *.syso
+build/darwin/

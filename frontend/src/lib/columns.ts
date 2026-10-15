@@ -1,0 +1,86 @@
+// Column geometry. The grid lays every column out absolutely, so the offsets
+// have to be exact and cheap: a table with 200 columns still only sums once.
+
+import type { SessionState } from "../state/session";
+
+export const ROW_H = 28;
+export const DEFAULT_WIDTH = 120;
+export const FIRST_WIDTH = 220;
+export const MIN_WIDTH = 48;
+/** The resize grip's hit area, deliberately wider than the 1px line it moves. */
+export const GRIP = 6;
+
+/** OVERSCAN is how many rows above and below the viewport stay mounted. */
+export const OVERSCAN = 8;
+
+/**
+ * widthsFor is the width of every column in effect: the user's resized widths
+ * for this table when the count still matches, the defaults otherwise. A count
+ * mismatch means the schema changed underneath a stored width, and a stale
+ * store would misalign the whole grid.
+ */
+export function widthsFor(state: SessionState): number[] {
+  const cols = state.node?.columns ?? state.queryCols;
+  if (cols.length === 0) return [];
+  const stored = state.widths[state.nodeKey];
+  if (stored && Object.keys(stored).length === cols.length) {
+    return cols.map((c, i) => clampWidth(stored[c.name] ?? defaultWidth(i, c.encoding)));
+  }
+  return cols.map((_, i) => defaultWidth(i, cols[i].encoding));
+}
+
+/** defaultWidth gives the first text column room and everything else a fixed size. */
+function defaultWidth(i: number, encoding: string): number {
+  if (i === 0 && encoding !== "base64") return FIRST_WIDTH;
+  return DEFAULT_WIDTH;
+}
+
+export function clampWidth(w: number): number {
+  return Math.max(MIN_WIDTH, Math.round(w));
+}
+
+/** totalWidth is the canvas width, which is also how far it can scroll. */
+export function totalWidth(widths: number[]): number {
+  return widths.reduce((a, b) => a + b, 0);
+}
+
+/** offsets is the left edge of each column. */
+export function offsets(widths: number[]): number[] {
+  const out: number[] = [];
+  let x = 0;
+  for (const w of widths) {
+    out.push(x);
+    x += w;
+  }
+  return out;
+}
+
+/** columnAtX is the column under a viewport x position, or -1 past the last. */
+export function columnAtX(widths: number[], scrollLeft: number, x: number): number {
+  const content = x + scrollLeft;
+  let at = 0;
+  for (let i = 0; i < widths.length; i++) {
+    if (content >= at && content < at + widths[i]) return i;
+    at += widths[i];
+  }
+  return -1;
+}
+
+/** rowAtY is the row under a viewport y position. */
+export function rowAtY(scrollTop: number, y: number, count: number): number {
+  const row = Math.floor((y + scrollTop) / ROW_H);
+  if (row < 0 || row >= count) return -1;
+  return row;
+}
+
+/** windowRows is the slice of rows to mount for a viewport. */
+export function windowRows(scrollTop: number, viewportH: number, count: number): { first: number; last: number } {
+  const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
+  const visible = Math.ceil(viewportH / ROW_H) + OVERSCAN * 2;
+  return { first, last: Math.min(count, first + visible) };
+}
+
+/** visibleRowCount is how many rows fit, which is what PageUp and PageDn move. */
+export function visibleRowCount(viewportH: number): number {
+  return Math.max(1, Math.floor(viewportH / ROW_H));
+}

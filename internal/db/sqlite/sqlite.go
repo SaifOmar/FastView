@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -90,10 +91,25 @@ const BusyTimeout = 5 * time.Second
 //   - _busy_timeout, for the lock contention above. The driver reads
 //     _busy_timeout (or _timeout).
 func BuildDSN(path string) string {
-	u := url.URL{Scheme: "file", Path: path}
 	q := url.Values{}
 	q.Set("mode", "rw")
 	q.Set("_busy_timeout", "5000")
-	u.RawQuery = q.Encode()
+	return fileURI(path, q)
+}
+
+// fileURI renders a database path as a file: URI.
+//
+// The path is made absolute first. A relative one produces
+// "file:testdata/chinook.db", where the driver reads "testdata" as the URI
+// authority and fails with "invalid uri authority" — so `fastview
+// testdata/chinook.db`, or any relative path typed into the connect box, never
+// opened a database at all. Absolutising here also pins the path at the moment
+// the URI is built, which is what the caller meant.
+func fileURI(path string, query url.Values) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	u.RawQuery = query.Encode()
 	return u.String()
 }

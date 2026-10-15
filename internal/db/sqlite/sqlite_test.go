@@ -16,9 +16,12 @@ func TestBuildDSN(t *testing.T) {
 		want string
 	}{
 		{
-			name: "plain relative path",
+			name: "relative paths are made absolute",
 			path: "data/test.db",
-			want: "file://data/test.db?_busy_timeout=5000&mode=rw",
+			// A relative path rendered as "file:data/test.db" reads "data" as
+			// the URI authority, and the driver refuses it — so a relative path
+			// could never be opened. The DSN pins the absolute form instead.
+			want: "file://" + abs(t, "data/test.db") + "?_busy_timeout=5000&mode=rw",
 		},
 		{
 			name: "spaces escaped in path",
@@ -132,4 +135,14 @@ func TestOpenReadOnlyFileIsRefused(t *testing.T) {
 		_ = c.Close()
 		t.Skip("filesystem ignores the write bit; cannot assert read-only refusal")
 	}
+}
+
+// abs is the absolute form of a path, for the DSN expectations above.
+func abs(t *testing.T, path string) string {
+	t.Helper()
+	full, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatalf("abs(%q): %v", path, err)
+	}
+	return full
 }

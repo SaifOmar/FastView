@@ -330,7 +330,7 @@ func TestWriteReloadsWithACursorHint(t *testing.T) {
 	}
 	rec.waitFor(t, EventPage, func(d any) bool { return d.(WirePage).Final })
 
-	if err := s.UpdateCell("id", []byte("3"), []byte("edited"), "name"); err != nil {
+	if err := s.UpdateCell("id", []byte("3"), []byte("edited"), "name", 0); err != nil {
 		t.Fatalf("UpdateCell: %v", err)
 	}
 	stream := rec.waitFor(t, EventStream, func(d any) bool {
@@ -386,10 +386,10 @@ func TestWritesRefuseTheWrongColumn(t *testing.T) {
 	if err := s.SelectNode("things"); err != nil {
 		t.Fatalf("SelectNode: %v", err)
 	}
-	if err := s.UpdateCell("name", []byte("x"), []byte("y"), "name"); err == nil {
+	if err := s.UpdateCell("name", []byte("x"), []byte("y"), "name", 0); err == nil {
 		t.Error("addressing a row by a non-key column should be refused")
 	}
-	if err := s.UpdateCell("id", []byte("1"), []byte("y"), "nosuch"); err == nil {
+	if err := s.UpdateCell("id", []byte("1"), []byte("y"), "nosuch", 0); err == nil {
 		t.Error("writing a column that does not exist should be refused")
 	}
 }
@@ -512,7 +512,7 @@ func TestWritesRefusedWithoutAWriter(t *testing.T) {
 	if s.Writable() {
 		t.Error("a read-only connection should not report itself writable")
 	}
-	err := s.UpdateCell("id", []byte("1"), []byte("x"), "name")
+	err := s.UpdateCell("id", []byte("1"), []byte("x"), "name", 0)
 	if err == nil || !errors.Is(err, errNoWriter) {
 		t.Errorf("UpdateCell on a read-only connection = %v, want %q", err, errNoWriter)
 	}

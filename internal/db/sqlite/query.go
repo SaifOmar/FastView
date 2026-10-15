@@ -16,12 +16,10 @@ import (
 // A toy console does not need a real sandbox, but it should not be one typo
 // away from writing to the user's database.
 func BuildReadOnlyDSN(path string) string {
-	u := url.URL{Scheme: "file", Path: path}
 	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Set("_pragma", "query_only(1)")
-	u.RawQuery = q.Encode()
-	return u.String()
+	return fileURI(path, q)
 }
 
 // OpenReadOnly opens the console's handle on the same file. It is a second

@@ -25,7 +25,6 @@ tasks:
             ref: .DEV
           EXTRA_TAGS:
             ref: .EXTRA_TAGS
-      - task: common:generate:icons
       - task: generate:dotdesktop
     cmds:
       - go build {{.BUILD_FLAGS}} -o {{.OUTPUT}}
