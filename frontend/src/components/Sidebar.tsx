@@ -9,15 +9,19 @@ type Props = {
   onPick: (key: string) => void;
 };
 
-const GROUPS: { kind: "table" | "view" | "index"; label: string }[] = [
-  { kind: "table", label: "Tables" },
-  { kind: "view", label: "Views" },
-  { kind: "index", label: "Indexes" },
+const GROUPS: { kind: "table" | "view"; label: string; hint: string }[] = [
+  { kind: "table", label: "Tables", hint: "Tables, which can be opened read-write" },
+  {
+    kind: "view",
+    label: "Views",
+    hint: "Views: stored queries, presented as tables. Read-only — they have no rows of their own to write.",
+  },
 ];
 
 /**
- * Sidebar is the schema tree, grouped by kind. Groups collapse; the expanded
- * set is local to the component, which is the only place it is needed.
+ * Sidebar is the schema tree, grouped by kind. Indexes are deliberately absent:
+ * an index has no rows of its own to look at, so listing them only made the
+ * tree longer than the thing it is for.
  */
 export function Sidebar({ state, cursorKey, onPick }: Props) {
   const groups = useMemo(() => {
@@ -33,13 +37,15 @@ export function Sidebar({ state, cursorKey, onPick }: Props) {
         const nodes = groups.get(g.kind) ?? [];
         if (nodes.length === 0) return null;
         return (
-          <SidebarGroup key={g.kind} label={g.label}>
+          <SidebarGroup key={g.kind} label={g.label} hint={g.hint}>
             {nodes.map((n) => (
               <div
                 key={n.key}
                 className={["node", n.key === state.nodeKey ? "selected" : "", n.key === cursorKey ? "cursor" : ""].join(" ")}
                 onClick={() => onPick(n.key)}
-                title={`${n.key}${n.columns.length ? ` · ${n.columns.length} columns` : ""}`}
+                title={`${n.key}${n.columns.length ? ` · ${n.columns.length} columns` : ""}${
+                  n.kind === "view" ? " — a view is a stored query, read-only" : ""
+                }${n.writable ? "" : " — no single-column primary key, so read-only"}`}
               >
                 <span className="name">{n.name}</span>
                 {n.schema ? <span className="schema">{n.schema}.</span> : null}
@@ -54,10 +60,18 @@ export function Sidebar({ state, cursorKey, onPick }: Props) {
   );
 }
 
-function SidebarGroup({ label, children }: { label: string; children: React.ReactNode }) {
+function SidebarGroup({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="group">
-      <div className="group-head">
+      <div className="group-head" title={hint}>
         <span className="chev">▾</span>
         {label}
       </div>

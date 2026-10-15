@@ -75,7 +75,16 @@ export type KeyContext = {
 };
 
 /** toolbarButtons is the toolbar's activation order, and the cursor's walk. */
-export const toolbarButtons = ["open", "export", "refresh", "detail", "insert", "delete"] as const;
+export const toolbarButtons = [
+  "open",
+  "export",
+  "refresh",
+  "detail",
+  "insert",
+  "save",
+  "revert",
+  "delete",
+] as const;
 
 export function isCtrl(e: KeyLike): boolean {
   return e.ctrlKey && !e.metaKey;

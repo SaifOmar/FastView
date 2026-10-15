@@ -1,23 +1,29 @@
 # FastView
 
-A toy database viewer for SQLite and Postgres, written in Go with
-[Gio](https://gioui.org). Native immediate-mode GUI — no webview, no Electron.
-Linux and Windows, from one codebase.
+A fast database viewer for SQLite and Postgres, written in Go and TypeScript
+with [Wails v3](https://v3.wails.io): a native window, a real webview inside
+it, and no Electron. Linux and Windows, from one codebase.
 
-<!-- Screenshot placeholder (P4-A2): capture FastView browsing
-     testdata/chinook_demo.db on a dark desktop and drop it at
-     docs/screenshot.png, then replace this block with:
+<!-- Screenshot: launch FastView on testdata/chinook_demo.db, pick a table,
+     and drop the capture at docs/screenshot.png, then replace this block with:
      ![FastView browsing a SQLite database](docs/screenshot.png) -->
 
 ## What it does
 
 - Browse tables, views and indexes from a schema sidebar
-- Virtualized grid: only visible rows are laid out, so a 10M-row table
+- Virtualized grid: only the visible rows are in the DOM, so a 10M-row table
   scrolls at frame rate
 - Sort by any column, filter with a raw `WHERE` fragment
-- Row inspector, and streaming CSV export of the current view to
-  `$HOME/<table>.csv`
-- Edit rows, insert new ones, delete them — with a confirmation on delete
+- Row inspector, and streaming CSV export of the current view — or just the
+  selected rows — to wherever a save dialog says
+- Edit rows, insert new ones, delete them (one or many), behind a confirmation
+- **Open several databases at once**, one per tab
+- **A read-only query console** per tab
+- **A cell viewer** that shows a whole value: hex for binary columns, formatted
+  JSON for text that is JSON
+- **Dark and light themes**, or follow the system
+- Remembers the window's size and position between launches
+- Native file dialogs for opening a database and choosing an export path
 - Opens SQLite **read-write** (see the warning below)
 - Postgres pages with keyset pagination when the table has a single-column
   primary key, `OFFSET` otherwise, under a per-page statement timeout.
@@ -25,18 +31,26 @@ Linux and Windows, from one codebase.
 
 ## Building
 
-Requires Go 1.27+ and the usual native Linux libraries (Wayland/X11, EGL) —
-Gio links them via cgo on Linux, which is normal for a native app.
+Requires Go 1.25+, Node 18+, the [go-task](https://taskfile.dev) runner
+(`go install github.com/go-task/task/v3/cmd/task@latest`), and on Linux the
+GTK and WebKitGTK development packages — `webkit2gtk-4.1`, which is what the
+v3 toolchain targets.
 
 ```sh
 make                 # vet, test, and build ./bin/fastview
-make build-windows   # ./bin/FastView.exe — static, CGO_ENABLED=0
+make build-windows   # ./bin/fastview.exe — static, CGO_ENABLED=0
+make dev             # hot reload: rebuilds the binary, serves the frontend
 make VERSION=1.2.3   # stamp a version into the binary
 ```
 
-`make build-windows` also compiles the app icon into the executable's resource
-table. Regenerate the artwork and the resources with `make icon`; the
-`llvm-rc` and `llvm-cvtres` LLVM tools are the only extra requirement.
+`make build-windows` compiles the icon into the executable's resource table, so
+the Windows binary carries the artwork without a mingw toolchain. Regenerate the
+artwork and the resources with `make icons`; the drawing itself comes from
+`scripts/gen_icon`.
+
+The frontend is TypeScript and React, compiled by Vite and embedded into the
+binary. `frontend/bindings/` is generated from the Go service — run
+`wails3 generate bindings` if you change a method.
 
 ## Running
 
@@ -45,15 +59,15 @@ table. Regenerate the artwork and the resources with `make icon`; the
 ./bin/fastview path/to/database.db      # opens a SQLite file directly
 ```
 
-On the connect screen, type or paste a path and press **Open…**. Recent
-databases are remembered. The Postgres card takes host, port, database, user,
-password and `sslmode`, with a **Test** button that reports the result inline
-before you commit to connecting.
+On the connect screen, type or paste a path and press **Open**, or use
+**Browse…** for the native file picker. Recent databases are remembered. The
+Postgres card takes host, port, database, user, password and `sslmode`, with a
+**Test** button that reports the result inline before you commit to connecting.
 
 There is a sample database in `testdata/`:
 
 ```sh
-./bin/fastview testdata/chinook_demo.db   # 3 tables: artists, albums, tracks
+./bin/fastview testdata/chinook_demo.db   # 3 tables, 1 view, 1 index
 ```
 
 ### Linux desktop integration
@@ -62,46 +76,46 @@ There is a sample database in `testdata/`:
 make install-desktop
 ```
 
-Installs a `.desktop` entry and the icon under `~/.local/share`. Gio only sets
-the XDG toplevel `app_id` on Wayland and `WM_CLASS` on X11 — it never sets
-`_NET_WM_ICON` — so on X11 some desktops may show no icon regardless of
-packaging. Wayland resolves it correctly.
+Installs a `.desktop` entry and the icon under `~/.local/share`. The entry is
+generated from `build/appicon.png` by `make icons`.
 
 ## Keyboard
 
 Every action is a click or a double-click first; these are shortcuts, not the
-way in. `Tab` and `Shift+Tab` cycle four zones — toolbar, sidebar, grid, filter —
-with a visible focus ring. Keys act on the focused zone, so the grid's arrow keys
-never type into the filter box.
+way in. `Tab` cycles four zones — toolbar, sidebar, grid, filter — with a
+visible focus ring. Keys act on the focused zone, so the grid's arrow keys never
+type into the filter box.
 
 | Keys | Action |
 |------|--------|
 | `Tab` / `Shift+Tab` | cycle toolbar → sidebar → grid → filter |
-| `Ctrl+O` | connect screen |
+| `Ctrl+O` | open a new tab |
 | `Ctrl+F` | focus the filter input |
 | `Esc` | in the filter: revert the edit to the last applied fragment |
+| `Enter` | in the filter: apply it |
 | toolbar `↑` `↓` `←` `→` | move the button cursor |
-| `Enter` | activate the focused button, or open the row inspector |
+| `Enter` | activate the focused button |
 | sidebar `↑` `↓` | move the row cursor |
-| sidebar `Home` `End` | first / last row |
-| sidebar `←` `→` | collapse / expand a group |
-| grid `↑` `↓` | move the row selection (click a row instead) |
+| `Home` `End` | first / last row |
+| `Enter` | load the table under the cursor |
+| grid `↑` `↓` | move the row selection |
 | `PgUp` `PgDn` | page the viewport |
 | grid `Home` `End` | first / last loaded row |
-| grid `←` `→` | move the cell cursor (click a cell instead) |
-| `F2` | focus the field on the selected cell |
-| `Enter` | save the field, or open the row inspector when not editing |
-| `Esc` | revert the field |
+| grid `←` `→` | move the cell cursor |
+| `F2` | focus the editor on the selected cell |
+| `Enter` | save the cell and step down, or open the row inspector |
+| `Esc` | in the editor: revert the field |
 | `Ctrl+C` | copy the focused cell |
-| `Shift+Ctrl+C` | copy the selected row as TSV |
+| `Shift+Ctrl+C` | copy the selected row, or rows, as TSV |
 | `Ctrl+E` | export the current view to CSV |
 | `Ctrl+I` | insert a row |
-| `Delete` | delete the selected row, after confirmation |
+| `Delete` | delete the selected row or rows, after confirmation |
 | `F5` / `Ctrl+R` | refresh the catalog and current page |
+| `Ctrl+Enter` | in the console: run the statement |
 
-Column widths are dragged on the header's column edges, with a 6px hit area and
-a 48px minimum. Widths are remembered per table for the session, never written
-to disk.
+Column widths are dragged on the header's column edges, with a 6px hit area
+and a 48px minimum. Widths are remembered per table for the session, never
+written to disk.
 
 `Delete` also deletes characters inside an open cell editor, the way
 `Backspace` does. The two never collide: while an edit is open, the grid's
@@ -109,53 +123,63 @@ delete-row binding is not reached.
 
 ## Editing rows
 
-Everything is reachable with the mouse:
+Edits happen in the cell itself:
 
 - **Click a cell** to select its row and column. The column highlights down its
-  whole height, and the field at the bottom loads the cell's value.
-- **Double-click a cell** to select and start typing straight into the field.
-- **The field at the bottom of the grid** shows the selected cell, with
-  **Save**, **Revert** and **Delete** for the selected row. Save and Revert are
-  greyed until you change something, so a no-op save cannot happen by accident.
-- **Right-click a cell** for a menu: edit cell, copy cell, copy row, row info,
-  insert row, delete row. Clicking away dismisses it.
-- **Toolbar buttons** — *Row info*, *Insert row*, *Delete row* — sit at the
-  right end. They grey out when the table cannot be written, and clicking a
-  greyed one tells you why.
+  whole height.
+- **Double-click a cell** to open an editor on it, prefilled with its value.
+  `F2` does the same for the cell under the cursor.
+- `Enter` commits and steps down, `Shift+Enter` commits and steps up, `Tab`
+  commits and steps sideways. `Esc` discards the edit; anything already typed
+  stays in the field, where **Save** and **Revert** can still act on it.
+- **Shift-click** to extend the selection across rows, **Ctrl-click** to add or
+  remove one. A multi-row selection copies and exports together, and deletes
+  together behind one confirmation.
+- **Right-click a cell** for a menu: edit cell, copy cell, copy row, view cell,
+  row info, insert row, delete row. Clicking away dismisses it.
+- **Toolbar** — the write actions are at the trailing edge: **Save** and
+  **Revert** arm only once a cell has been changed, **Delete** next to them,
+  greyed when the table cannot be written. A greyed button still takes a click
+  so it can say why.
 
 Type `NULL` in a nullable column to store SQL NULL, the way the `sqlite3` and
 DBeaver editors do. Every other value is stored as you typed it; the column's own
-affinity applies the conversion. `Enter` saves, `Esc` reverts.
+affinity applies the conversion.
 
-Deleting a row cannot be undone, so it always asks first.
+Deleting rows cannot be undone, so it always asks first.
 
-> **FastView opens your database read-write.** That is a change from earlier
-> versions, which were strictly read-only. There is no undo, and no read-only
-> toggle — copy your file first if it matters.
+> **FastView opens your database read-write.** There is no undo, and no
+> read-only toggle — copy your file first if it matters.
+
+## The query console
+
+Each tab has a **Query** view next to **Data**: one statement at a time,
+`SELECT`/`WITH`/`VALUES`/`EXPLAIN`, capped at 5000 rows.
+
+Read-only is enforced by the database, not by parsing: SQLite runs the console
+on its own `mode=ro` handle with `query_only` set, Postgres inside a
+read-only transaction. The front door (one statement, reads only) exists to give
+you a sentence instead of a stack trace.
 
 ## Notes and limits
 
 This is a toy, and it is deliberately incomplete:
 
-- **The connection is writable and there is no undo.** FastView opens SQLite
-  read-write, so an edit is a real write to your file. Deleting a row asks
-  first, but there is no transaction history — a mistake means restoring from
-  your own backup.
+- **The connection is writable and there is no undo.**
 - **Edits need a primary key.** A row is addressed by its single-column primary
   key, because a row's position in the grid is not a stable handle. Tables with
   no PK, with a composite PK, plus views and indexes, are browse-only. Binary
-  columns are read-only too — there is no text editor for a BLOB.
+  columns are not editable as text, though the cell viewer will show their bytes
+  as hex.
 - **No DDL, no transactions.** There is no schema editor, and each write is its
   own implicit transaction.
-- **No native file dialog.** Paths are typed or picked from recents, and CSV
-  export always writes to `$HOME`. A real picker is planned, not built.
 - **The filter is a raw `WHERE` fragment.** That is the power-user escape
   hatch, and it is validated against the catalog's column names before it is
   interpolated, but it is still a raw SQL fragment — treat it as such.
 - **100k rows per table** is the current streaming cap.
 - **Postgres is unverified end-to-end.** The adapter, catalog, keyset paging and
-  connect UX are written and unit-tested, but the live integration gate (G5 on
-  the task board) has not been run: this machine has no reachable Postgres.
+  connect UX are written and unit-tested, but the live integration gate has not
+  been run: this machine has no reachable Postgres.
 
 ## Performance
 
@@ -175,10 +199,32 @@ all. Reproduce with `go run ./scripts/gen_stress_db.go -rows 10000000`.
 ## Layout
 
 ```
-cmd/fastview/     window, event loop, wiring
-internal/app/     app state, navigation, recents, clipboard, shell
-internal/db/      frozen contracts + SQLite and Postgres adapters, row cache
-internal/ui/      all visual code, and the design tokens
-internal/export/  streaming CSV writer
-scripts/          stress-DB generator, icon generator
+main.go            window, geometry restore, wiring
+app.go             the bound service: session registry, native dialogs
+internal/core/     one session = one connection, its stream, its pending row
+internal/db/       frozen contracts + SQLite and Postgres adapters, row cache
+internal/export/   streaming CSV writer
+frontend/src/
+  state/           the session reducer: rows, cursors, selection, editor
+  lib/             key map, cell formatting, selection arithmetic, bindings
+  components/      toolbar, sidebar, grid, filter, editor bar, console, overlays
+scripts/           stress-DB generator, icon generator
 ```
+
+Go owns what cannot be recomputed from what the frontend already has: the
+connection, the stream's parameters, the fetch loop, and the row being filled
+in. The frontend owns the rows themselves and appends them as page events land,
+so a 100k-row view costs one array copy per 500 rows rather than a round trip.
+
+## Tests
+
+```sh
+make test                        # Go: contracts, adapters, sessions, bindings
+cd frontend && npm test          # TypeScript: key map, reducer, formatting
+```
+
+The Go side covers the frozen contracts, both adapters, the session state
+machine and the binding layer end to end against the sample database. The
+frontend tests cover the parts that are pure decisions — the keyboard map, the
+selection arithmetic after a write, cell rendering — which is where the old
+shell's bugs lived.

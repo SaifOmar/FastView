@@ -55,21 +55,28 @@ export function offsets(widths: number[]): number[] {
   return out;
 }
 
-/** columnAtX is the column under a viewport x position, or -1 past the last. */
-export function columnAtX(widths: number[], scrollLeft: number, x: number): number {
-  const content = x + scrollLeft;
+/** columnAtX is the column under a content x position, or -1 past the last. */
+export function columnAtX(widths: number[], x: number): number {
   let at = 0;
   for (let i = 0; i < widths.length; i++) {
-    if (content >= at && content < at + widths[i]) return i;
+    if (x >= at && x < at + widths[i]) return i;
     at += widths[i];
   }
   return -1;
 }
 
-/** rowAtY is the row under a viewport y position. */
-export function rowAtY(scrollTop: number, y: number, count: number): number {
-  const row = Math.floor((y + scrollTop) / ROW_H);
-  if (row < 0 || row >= count) return -1;
+/**
+ * rowAtY is the row under a content y position.
+ *
+ * Both coordinates are measured against the canvas — the element the rows are
+ * positioned in — rather than against the scroll container. The column header
+ * lives inside that container, so measuring from its top edge made every click
+ * land one row lower than the row actually under the pointer.
+ */
+export function rowAtY(y: number, count: number): number {
+  if (y < 0) return -1;
+  const row = Math.floor(y / ROW_H);
+  if (row >= count) return -1;
   return row;
 }
 

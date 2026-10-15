@@ -126,7 +126,16 @@ describe("resolveKey", () => {
     // Every toolbar button has to be reachable by name, or Enter would have
     // nothing to activate.
     expect(new Set(toolbarButtons).size).toBe(toolbarButtons.length);
-    expect(toolbarButtons).toEqual(["open", "export", "refresh", "detail", "insert", "delete"]);
+    expect(toolbarButtons).toEqual([
+      "open",
+      "export",
+      "refresh",
+      "detail",
+      "insert",
+      "save",
+      "revert",
+      "delete",
+    ]);
   });
 });
 

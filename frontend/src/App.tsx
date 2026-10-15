@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CellViewer, RowDetail, Statusbar } from "./components/panels";
 import { ConnectView } from "./components/ConnectView";
 import { ConfirmDialog, ContextMenu, type MenuItem } from "./components/overlays";
-import { EditorBar } from "./components/EditorBar";
 import { FilterBar } from "./components/FilterBar";
 import { Grid, type CellClick, type MenuRequest } from "./components/Grid";
 import { QueryConsole } from "./components/QueryConsole";
@@ -172,9 +171,9 @@ export default function App() {
 
   // ---- actions -----------------------------------------------------------
 
-  const fieldRef = useRef<HTMLInputElement | null>(null);
   const filterRef = useRef<HTMLInputElement | null>(null);
   const viewportH = useRef(600);
+
 
   const pickNode = useCallback(
     (s: SessionState, key: string) => {
@@ -236,12 +235,14 @@ export default function App() {
 
   const revert = useCallback(
     (s: SessionState) => {
+      // Discarding an unfinished row is not an edit to undo — nothing was ever
+      // written — so it drops out of the view.
       if (s.pendingRow >= 0) {
         dispatch(s.id, { type: "discardInsert" });
         void api.endInsert(s.id).catch(() => {});
         return;
       }
-      dispatch(s.id, { type: "clearEditor" });
+      dispatch(s.id, { type: "revertField" });
     },
     [dispatch],
   );
@@ -285,7 +286,6 @@ export default function App() {
         .then((row) => {
           dispatch(s.id, { type: "beginInsert", row });
           setZone("grid");
-          fieldRef.current?.focus();
         })
         .catch((err) => status(s.id, errorText(err), true));
     },
@@ -349,6 +349,8 @@ export default function App() {
       refresh: data && !!s?.node,
       detail: data && hasRow,
       insert: data && hasRow && !!s?.node?.writable,
+      save: data && hasRow && !!s?.node?.writable && s.field !== s.baseline,
+      revert: data && hasRow && s.field !== s.baseline,
       delete: data && hasRow && !!s?.node?.writable,
     };
   }, [current]);
@@ -373,6 +375,12 @@ export default function App() {
           break;
         case "insert":
           insertRow(s);
+          break;
+        case "save":
+          save(s, 0);
+          break;
+        case "revert":
+          revert(s);
           break;
         case "delete":
           deleteSelected(s);
@@ -475,8 +483,9 @@ export default function App() {
           dispatch(s.id, { type: "setCursor", row: s.selRow, col: clampCol(s.col, -1, s.node?.columns.length ?? 0) });
           break;
         case "beginEdit":
-          fieldRef.current?.focus();
-          fieldRef.current?.select();
+          if (s.selRow >= 0 && s.col >= 0) {
+            dispatch(s.id, { type: "beginEdit", row: s.selRow, col: s.col });
+          }
           break;
         case "insertRow":
           if (s.busy) status(s.id, "wait for the current write to finish", true);
@@ -535,7 +544,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       const action = resolveKey(e, {
         zone,
-        editorFocused: target === fieldRef.current,
+        editorFocused: target instanceof HTMLInputElement && target.classList.contains("cell-edit"),
         filterFocused: target === filterRef.current,
         dialogOpen: confirm !== null,
         menuOpen: menu !== null,
@@ -561,10 +570,8 @@ export default function App() {
           shortcut: "F2",
           disabled: !writable || !column?.editable,
           action: () => {
-            dispatch(s.id, { type: "setCursor", row: req.row, col: req.col });
+            dispatch(s.id, { type: "beginEdit", row: req.row, col: req.col });
             setZone("grid");
-            fieldRef.current?.focus();
-            fieldRef.current?.select();
           },
         },
         { label: "Copy cell", shortcut: "Ctrl+C", disabled: !rowOk, action: () => copy(s, "cell") },
@@ -645,6 +652,13 @@ export default function App() {
                   state={current}
                   focused={zone === "grid"}
                   page={1}
+                  onBeginEdit={(row, col) => dispatch(current.id, { type: "beginEdit", row, col })}
+                  onEditText={(text) => dispatch(current.id, { type: "editor", text })}
+                  onCommitEdit={(advance) => {
+                    dispatch(current.id, { type: "commitEdit" });
+                    save(current, advance);
+                  }}
+                  onCancelEdit={() => dispatch(current.id, { type: "cancelEdit" })}
                   onViewport={(h) => {
                     viewportH.current = h;
                   }}
@@ -655,19 +669,6 @@ export default function App() {
                   onRetry={() => void api.refresh(current.id)}
                 />
 
-                {current.mode === "data" ? (
-                  <EditorBar
-                    state={current}
-                    focused={zone === "grid"}
-                    onChange={(text) => dispatch(current.id, { type: "editor", text })}
-                    onSave={(advance) => save(current, advance)}
-                    onRevert={() => revert(current)}
-                    onDelete={() => deleteSelected(current)}
-                    onFocusRef={(el) => {
-                      fieldRef.current = el;
-                    }}
-                  />
-                ) : null}
               </div>
 
               {current.showDetail ? (

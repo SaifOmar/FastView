@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { formatCell, type Cell } from "../lib/format";
-import { clampWidth, columnAtX, rowAtY, totalWidth, widthsFor, windowRows } from "../lib/columns";
+import { ROW_H, clampWidth, columnAtX, rowAtY, totalWidth, widthsFor, windowRows } from "../lib/columns";
 import type { SessionState, WireColumn } from "../state/session";
 
 /** A cell click, with enough information for the shell to act on it. */
@@ -20,6 +20,10 @@ type Props = {
   page: number;
   onSelect: (click: CellClick) => void;
   onOpenMenu: (req: MenuRequest) => void;
+  onBeginEdit: (row: number, col: number) => void;
+  onEditText: (text: string) => void;
+  onCommitEdit: (advance: number) => void;
+  onCancelEdit: () => void;
   onSort: (col: string) => void;
   onResize: (widths: Record<string, Record<string, number>>) => void;
   onRetry: () => void;
@@ -27,8 +31,23 @@ type Props = {
   onViewport: (h: number) => void;
 };
 
-export function Grid({ state, focused, page, onSelect, onOpenMenu, onSort, onResize, onRetry, onViewport }: Props) {
+export function Grid({
+  state,
+  focused,
+  page,
+  onSelect,
+  onOpenMenu,
+  onBeginEdit,
+  onEditText,
+  onCommitEdit,
+  onCancelEdit,
+  onSort,
+  onResize,
+  onRetry,
+  onViewport,
+}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState({ w: 800, h: 600 });
 
@@ -75,13 +94,19 @@ export function Grid({ state, focused, page, onSelect, onOpenMenu, onSort, onRes
     else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth;
   }, [state.col, widths]);
 
+  /**
+   * hitTest resolves a pointer position to a cell, measured against the canvas
+   * rather than the scroll container. The header sits inside that container, so
+   * measuring from its top edge put every click one row below the row it was
+   * aimed at.
+   */
   const hitTest = useCallback(
     (e: React.MouseEvent) => {
-      const el = scrollRef.current;
-      if (!el) return null;
-      const box = el.getBoundingClientRect();
-      const row = rowAtY(el.scrollTop, e.clientY - box.top, state.rows.length);
-      const col = columnAtX(widths, el.scrollLeft, e.clientX - box.left);
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const box = canvas.getBoundingClientRect();
+      const row = rowAtY(e.clientY - box.top, state.rows.length);
+      const col = columnAtX(widths, e.clientX - box.left);
       if (row < 0 || col < 0) return null;
       return { row, col };
     },
@@ -109,6 +134,10 @@ export function Grid({ state, focused, page, onSelect, onOpenMenu, onSort, onRes
   }, [onResize, state.node, state.nodeKey, state.widths]);
 
   const selected = useMemo(() => new Set(state.selection), [state.selection]);
+  // Until a table is picked there are no columns, so the canvas would carry a
+  // width of zero and an absolutely centred hint inside it would pin itself to
+  // the left edge. An empty canvas is the panel's full width instead.
+  const bodyW = canvasW > 0 ? canvasW : "100%";
   const showEmpty = state.rows.length === 0 && !state.loading;
 
   return (
@@ -148,7 +177,8 @@ export function Grid({ state, focused, page, onSelect, onOpenMenu, onSort, onRes
 
       <div
         className="gridcanvas"
-        style={{ width: canvasW, height: Math.max(canvasH, state.rows.length === 0 ? viewport.h : 0) }}
+        ref={canvasRef}
+        style={{ width: bodyW, height: Math.max(canvasH, state.rows.length === 0 ? viewport.h : 0) }}
         onMouseDown={(e) => {
           const hit = hitTest(e);
           if (!hit) return;
@@ -157,7 +187,9 @@ export function Grid({ state, focused, page, onSelect, onOpenMenu, onSort, onRes
         onDoubleClick={(e) => {
           const hit = hitTest(e);
           if (!hit) return;
+          e.preventDefault();
           onSelect({ ...hit, extend: false, toggle: false });
+          onBeginEdit(hit.row, hit.col);
         }}
         onContextMenu={(e) => {
           const hit = hitTest(e);
@@ -180,6 +212,12 @@ export function Grid({ state, focused, page, onSelect, onOpenMenu, onSort, onRes
               cursor={state.selRow === index}
               cellCursor={state.col}
               pending={state.pendingRow === index}
+              editing={state.editing}
+              field={state.field}
+              onEditText={onEditText}
+              onCommitEdit={onCommitEdit}
+              onCancelEdit={onCancelEdit}
+              onBeginEdit={onBeginEdit}
             />
           );
         })}
@@ -218,6 +256,12 @@ const GridRow = memo(function GridRow({
   cursor,
   cellCursor,
   pending,
+  editing,
+  field,
+  onEditText,
+  onCommitEdit,
+  onCancelEdit,
+  onBeginEdit,
 }: {
   index: number;
   cells: Cell[];
@@ -227,11 +271,51 @@ const GridRow = memo(function GridRow({
   cursor: boolean;
   cellCursor: number;
   pending: boolean;
+  editing: { row: number; col: number } | null;
+  field: string;
+  onEditText: (text: string) => void;
+  onCommitEdit: (advance: number) => void;
+  onCancelEdit: () => void;
+  onBeginEdit: (row: number, col: number) => void;
 }) {
   const cls = ["gridrow", selected ? "selected" : "", cursor ? "cursor" : "", pending ? "pending" : ""].join(" ");
   return (
     <div className={cls} style={{ top: index * ROW_H, width: totalWidth(widths) }} data-row={index}>
       {columns.map((col, i) => {
+        const open = editing !== null && editing.row === index && editing.col === i;
+        if (open) {
+          return (
+            <input
+              key={col.name}
+              className="cell cell-edit"
+              style={{ width: widths[i] }}
+              value={field}
+              spellCheck={false}
+              autoComplete="off"
+              autoFocus
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => onEditText(e.target.value)}
+              onMouseDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                // The window-level map must not see these: Enter would open the
+                // row inspector and Escape would clear the filter while a cell
+                // is open.
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  onCommitEdit(e.shiftKey ? -1 : 1);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  onCancelEdit();
+                } else if (e.key === "Tab") {
+                  e.preventDefault();
+                  onCommitEdit(0);
+                }
+              }}
+            />
+          );
+        }
         const view = formatCell(cells[i] ?? null, col.encoding);
         return (
           <div
@@ -239,6 +323,10 @@ const GridRow = memo(function GridRow({
             className={["cell", view.kind, cellCursor === i ? "colfocus" : "", cursor && cellCursor === i ? "cursor" : ""].join(" ")}
             style={{ width: widths[i] }}
             title={view.kind === "text" && view.text ? view.text : undefined}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              onBeginEdit(index, i);
+            }}
           >
             {view.text}
           </div>
@@ -247,5 +335,3 @@ const GridRow = memo(function GridRow({
     </div>
   );
 });
-
-const ROW_H = 28;

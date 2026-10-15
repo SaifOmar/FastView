@@ -72,6 +72,8 @@ export type SessionState = {
   field: string;
   baseline: string;
   fieldError: string;
+  /** The cell with an open inline editor, or null. */
+  editing: { row: number; col: number } | null;
   busy: boolean;
   pendingRow: number;
   pendingValues: Record<string, string | null>;
@@ -118,6 +120,7 @@ export function newSession(id: string, kind: string, label: string): SessionStat
     field: "",
     baseline: "",
     fieldError: "",
+    editing: null,
     busy: false,
     pendingRow: -1,
     pendingValues: {},
@@ -152,8 +155,12 @@ export type Action =
   | { type: "selectRow"; row: number; extend: boolean; toggle: boolean }
   | { type: "clearSelection" }
   | { type: "editor"; text: string }
+  | { type: "beginEdit"; row: number; col: number }
+  | { type: "commitEdit" }
+  | { type: "cancelEdit" }
   | { type: "editorError"; text: string }
   | { type: "clearEditor" }
+  | { type: "revertField" }
   | { type: "busy"; on: boolean }
   | { type: "beginInsert"; row: number }
   | { type: "discardInsert" }
@@ -227,6 +234,7 @@ export function reducer(state: SessionState, action: Action): SessionState {
         field: "",
         baseline: "",
         fieldError: "",
+        editing: null,
         streamSelect: action.payload.select,
         streamAdvance: action.payload.advance,
       };
@@ -308,7 +316,7 @@ export function reducer(state: SessionState, action: Action): SessionState {
       const cols = state.node?.columns.length ?? 0;
       const col = cols === 0 ? -1 : Math.max(-1, Math.min(action.col, cols - 1));
       const next = { ...state, selRow: row, col, anchor: row };
-      return syncField({ ...next, selection: row >= 0 ? [row] : [] });
+      return { ...syncField({ ...next, selection: row >= 0 ? [row] : [] }), editing: null };
     }
 
     case "selectRow": {
@@ -322,7 +330,10 @@ export function reducer(state: SessionState, action: Action): SessionState {
             ? [...unionRows(current, extendSelection(state.anchor, row))]
             : [row]
       ).sort((a, b) => a - b);
-      return syncField({ ...state, selRow: row, selection, anchor: action.extend ? state.anchor : row });
+      return {
+        ...syncField({ ...state, selRow: row, selection, anchor: action.extend ? state.anchor : row }),
+        editing: null,
+      };
     }
 
     case "clearSelection":
@@ -330,6 +341,41 @@ export function reducer(state: SessionState, action: Action): SessionState {
 
     case "editor":
       return { ...state, field: action.text, fieldError: "" };
+
+    case "beginEdit": {
+      // Opening an editor on a cell loads that cell into the field, so the bar
+      // at the foot of the grid and the cell itself never disagree about what
+      // is being edited.
+      const text = fieldText(cellAt(state, action.row, action.col));
+      return {
+        ...state,
+        selRow: action.row,
+        col: action.col,
+        anchor: action.row,
+        selection: [action.row],
+        field: text,
+        baseline: text,
+        fieldError: "",
+        editing: { row: action.row, col: action.col },
+      };
+    }
+
+    case "commitEdit":
+      return { ...state, editing: null };
+
+    case "cancelEdit":
+      // Cancelling discards the open input. An edit that was typed stays in the
+      // field, so Save and Revert can still act on it; an untouched cell goes
+      // back to showing its own value.
+      return dirty(state) ? { ...state, editing: null } : { ...state, editing: null, field: state.baseline };
+
+    case "revertField": {
+      // A true revert: the editor closes and the field goes back to the cell's
+      // own value. Closing only the editor would leave a field the cell no longer
+      // says, and a Save right after it would write whatever was there instead.
+      const text = fieldText(cellAt(state, state.selRow, state.col));
+      return { ...state, field: text, baseline: text, fieldError: "", editing: null };
+    }
 
     case "editorError":
       return { ...state, fieldError: action.text };
