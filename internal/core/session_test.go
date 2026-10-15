@@ -133,6 +133,12 @@ func (c *fakeConn) UpdateCell(_ context.Context, table, pkCol string, pkVal []by
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.writes = append(c.writes, fmt.Sprintf("update %s set %s=%s where %s=%s", table, col, val, pkCol, pkVal))
+	pkIdx, colIdx := c.colIndex(pkCol), c.colIndex(col)
+	for _, row := range c.rows {
+		if pkIdx >= 0 && colIdx >= 0 && pkIdx < len(row) && colIdx < len(row) && string(row[pkIdx]) == string(pkVal) {
+			row[colIdx] = append([]byte(nil), val...)
+		}
+	}
 	return nil
 }
 
@@ -140,7 +146,37 @@ func (c *fakeConn) InsertRow(_ context.Context, table string, cols []string, val
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.writes = append(c.writes, fmt.Sprintf("insert into %s (%v) values (%v)", table, cols, vals))
+	row := make([][]byte, len(c.cols))
+	for i, name := range cols {
+		if idx := c.colIndex(name); idx >= 0 && idx < len(row) && i < len(vals) {
+			row[idx] = append([]byte(nil), vals[i]...)
+		}
+	}
+	c.rows = append(c.rows, row)
 	return nil
+}
+
+func (c *fakeConn) FetchRow(_ context.Context, table, pkCol string, pkVal []byte) ([]db.Column, [][]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pkIdx := c.colIndex(pkCol)
+	for _, row := range c.rows {
+		if pkIdx >= 0 && pkIdx < len(row) && string(row[pkIdx]) == string(pkVal) {
+			out := make([][]byte, len(row))
+			copy(out, row)
+			return c.cols, out, nil
+		}
+	}
+	return nil, nil, errors.New("no row matches the primary key")
+}
+
+func (c *fakeConn) colIndex(name string) int {
+	for i, col := range c.cols {
+		if col.Name == name {
+			return i
+		}
+	}
+	return -1
 }
 
 func (c *fakeConn) DeleteRow(_ context.Context, table, pkCol string, pkVal []byte) error {
@@ -281,18 +317,14 @@ func TestSetSortChecksTheColumn(t *testing.T) {
 	}
 }
 
-// A row the user is filling in sits at the end of the loaded set, so a page
-// landing underneath it would move the row out from under the cursor. Paging
-// resumes once the row is written or discarded.
 func TestPendingInsertStopsPaging(t *testing.T) {
-	conn := newFakeConn(2000) // four pages, so there is more to load
+	conn := newFakeConn(2000)
 	conn.hold, conn.holdFrom = make(chan struct{}), db.PageSize
 	s, rec := newSession(t, conn)
 	if err := s.SelectNode("things"); err != nil {
 		t.Fatalf("SelectNode: %v", err)
 	}
 
-	// The first page lands; the second fetch parks.
 	rec.waitFor(t, EventPage, nil)
 
 	row, ok := s.BeginInsert()
@@ -306,40 +338,39 @@ func TestPendingInsertStopsPaging(t *testing.T) {
 		t.Error("a second insert must be refused while one is unfinished")
 	}
 
-	// The parked fetch now completes. It may be the last page to land: the loader
-	// checks for a pending row before asking for another.
-	close(conn.hold)
-	rec.waitFor(t, EventPage, func(d any) bool { return d.(WirePage).Offset == db.PageSize })
+	s.EnsurePages(s.Gen(), []int{1, 2})
 	time.Sleep(50 * time.Millisecond)
 	for _, e := range rec.snapshot() {
 		if e.name == EventPage {
-			if off := e.data.(WirePage).Offset; off > db.PageSize {
+			if off := e.data.(WirePage).Offset; off >= db.PageSize {
 				t.Errorf("a page at offset %d landed under a row being filled in", off)
 			}
 		}
 	}
 }
 
-// A write invalidates every cached page, so the view reloads and the grid is
-// told where to put its cursor afterwards.
-func TestWriteReloadsWithACursorHint(t *testing.T) {
+func TestUpdatePatchesWithoutReload(t *testing.T) {
 	conn := newFakeConn(10)
 	s, rec := newSession(t, conn)
 	if err := s.SelectNode("things"); err != nil {
 		t.Fatalf("SelectNode: %v", err)
 	}
 	rec.waitFor(t, EventPage, func(d any) bool { return d.(WirePage).Final })
+	streams := rec.count(EventStream)
 
-	if err := s.UpdateCell("id", []byte("3"), []byte("edited"), "name", 0); err != nil {
+	result, err := s.UpdateCell("id", []byte("3"), []byte("edited"), "name")
+	if err != nil {
 		t.Fatalf("UpdateCell: %v", err)
 	}
-	stream := rec.waitFor(t, EventStream, func(d any) bool {
-		return d.(WireStream).Reason == ReasonWrite
-	}).(WireStream)
-	if stream.Select != SelectKeep {
-		t.Errorf("an update should leave the cursor where it was, got %q", stream.Select)
+	if result == nil || !result.Verified {
+		t.Fatalf("UpdateCell result = %+v, want a verified canonical row", result)
 	}
-	rec.waitFor(t, EventPage, func(d any) bool { return d.(WirePage).Final })
+	if len(result.Row) != 2 || result.Row[1] == nil || *result.Row[1] != "edited" {
+		t.Errorf("canonical row = %v, want the edited name", result.Row)
+	}
+	if got := rec.count(EventStream); got != streams {
+		t.Errorf("an update restarted the stream (%d events, want %d)", got, streams)
+	}
 
 	conn.mu.Lock()
 	writes := append([]string(nil), conn.writes...)
@@ -374,9 +405,14 @@ func TestDeleteRowsAddressesByPrimaryKey(t *testing.T) {
 	if n != 2 {
 		t.Errorf("addressed %d rows, want 2", n)
 	}
-	rec.waitFor(t, EventStream, func(d any) bool { return d.(WireStream).Reason == ReasonWrite })
-	if stream := lastStream(rec); stream.Select != SelectShiftUp {
-		t.Errorf("a delete shifts later rows up, got select hint %q", stream.Select)
+	if got := rec.count(EventStream); got != 1 {
+		t.Errorf("a delete restarted the stream (%d events, want 1)", got)
+	}
+	s.mu.Lock()
+	loaded := s.loaded
+	s.mu.Unlock()
+	if loaded != 8 {
+		t.Errorf("loaded = %d, want 8 after removing two loaded rows", loaded)
 	}
 }
 
@@ -386,10 +422,10 @@ func TestWritesRefuseTheWrongColumn(t *testing.T) {
 	if err := s.SelectNode("things"); err != nil {
 		t.Fatalf("SelectNode: %v", err)
 	}
-	if err := s.UpdateCell("name", []byte("x"), []byte("y"), "name", 0); err == nil {
+	if _, err := s.UpdateCell("name", []byte("x"), []byte("y"), "name"); err == nil {
 		t.Error("addressing a row by a non-key column should be refused")
 	}
-	if err := s.UpdateCell("id", []byte("1"), []byte("y"), "nosuch", 0); err == nil {
+	if _, err := s.UpdateCell("id", []byte("1"), []byte("y"), "nosuch"); err == nil {
 		t.Error("writing a column that does not exist should be refused")
 	}
 }
@@ -512,9 +548,121 @@ func TestWritesRefusedWithoutAWriter(t *testing.T) {
 	if s.Writable() {
 		t.Error("a read-only connection should not report itself writable")
 	}
-	err := s.UpdateCell("id", []byte("1"), []byte("x"), "name", 0)
+	_, err := s.UpdateCell("id", []byte("1"), []byte("x"), "name")
 	if err == nil || !errors.Is(err, errNoWriter) {
 		t.Errorf("UpdateCell on a read-only connection = %v, want %q", err, errNoWriter)
+	}
+}
+
+func TestSortLoadsFirstPageOnly(t *testing.T) {
+	conn := newFakeConn(1200)
+	s, rec := newSession(t, conn)
+	if err := s.SelectNode("things"); err != nil {
+		t.Fatalf("SelectNode: %v", err)
+	}
+	rec.waitFor(t, EventPage, func(d any) bool { return d.(WirePage).Offset == 0 })
+	if err := s.SetSort("name", db.SortDesc); err != nil {
+		t.Fatalf("SetSort: %v", err)
+	}
+	gen := s.Gen()
+	rec.waitFor(t, EventPage, func(d any) bool {
+		p := d.(WirePage)
+		return p.Gen == gen && p.Offset == 0
+	})
+	time.Sleep(100 * time.Millisecond)
+	for _, e := range rec.snapshot() {
+		if e.name == EventPage {
+			if p := e.data.(WirePage); p.Gen == gen && p.Offset >= db.PageSize {
+				t.Errorf("a sort fetched offset %d before it was scrolled to", p.Offset)
+			}
+		}
+	}
+}
+
+func TestEnsurePagesAppendsOnDemand(t *testing.T) {
+	conn := newFakeConn(1200)
+	s, rec := newSession(t, conn)
+	if err := s.SelectNode("things"); err != nil {
+		t.Fatalf("SelectNode: %v", err)
+	}
+	gen := s.Gen()
+	rec.waitFor(t, EventPage, func(d any) bool {
+		p := d.(WirePage)
+		return p.Gen == gen && p.Offset == 0
+	})
+	s.EnsurePages(gen, []int{1})
+	rec.waitFor(t, EventPage, func(d any) bool {
+		p := d.(WirePage)
+		return p.Gen == gen && p.Offset == db.PageSize
+	})
+	s.EnsurePages(gen, []int{2})
+	rec.waitFor(t, EventPage, func(d any) bool {
+		p := d.(WirePage)
+		return p.Gen == gen && p.Offset == 2*db.PageSize && p.Final
+	})
+}
+
+func TestUpdateSortColumnVerifiesLoadedPrefix(t *testing.T) {
+	conn := newFakeConn(600)
+	s, rec := newSession(t, conn)
+	if err := s.SelectNode("things"); err != nil {
+		t.Fatalf("SelectNode: %v", err)
+	}
+	if err := s.SetSort("name", db.SortAsc); err != nil {
+		t.Fatalf("SetSort: %v", err)
+	}
+	gen := s.Gen()
+	rec.waitFor(t, EventPage, func(d any) bool {
+		p := d.(WirePage)
+		return p.Gen == gen && p.Offset == 0
+	})
+	streams := rec.count(EventStream)
+	result, err := s.UpdateCell("id", []byte("3"), []byte("edited"), "name")
+	if err != nil {
+		t.Fatalf("UpdateCell: %v", err)
+	}
+	if result == nil || result.Verified {
+		t.Fatalf("an edit to the sort column needs a verify pass, got %+v", result)
+	}
+	rec.waitFor(t, EventPage, func(d any) bool {
+		p := d.(WirePage)
+		if p.Gen != gen || !p.Replace {
+			return false
+		}
+		for _, row := range p.Rows {
+			for _, cell := range row {
+				if cell != nil && *cell == "edited" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	if got := rec.count(EventStream); got != streams {
+		t.Errorf("a sort-column edit restarted the stream (%d events, want %d)", got, streams)
+	}
+}
+
+func TestInsertVerifiesLoadedPrefix(t *testing.T) {
+	conn := newFakeConn(3)
+	s, rec := newSession(t, conn)
+	if err := s.SelectNode("things"); err != nil {
+		t.Fatalf("SelectNode: %v", err)
+	}
+	rec.waitFor(t, EventPage, func(d any) bool { return d.(WirePage).Final })
+	streams := rec.count(EventStream)
+	if err := s.InsertRow([]string{"name"}, [][]byte{[]byte("added")}); err != nil {
+		t.Fatalf("InsertRow: %v", err)
+	}
+	page := rec.waitFor(t, EventPage, func(d any) bool {
+		p := d.(WirePage)
+		return p.Replace && p.Final && len(p.Rows) == 4
+	}).(WirePage)
+	if len(page.Rows) != 4 {
+		t.Errorf("the verify pass returned %d rows, want the new row included", len(page.Rows))
+	}
+	if got := rec.count(EventStream); got != streams {
+		t.Errorf("an insert restarted the stream (%d events, want %d)", got, streams)
 	}
 }
 

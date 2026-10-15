@@ -4,6 +4,7 @@
 import type { SessionState } from "../state/session";
 
 export const ROW_H = 28;
+export const PAGE_SIZE = 500;
 export const DEFAULT_WIDTH = 120;
 export const FIRST_WIDTH = 220;
 export const MIN_WIDTH = 48;

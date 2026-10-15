@@ -22,6 +22,7 @@ export const api = {
   setFilter: backend.SetFilter,
   refresh: backend.Refresh,
   runQuery: backend.RunQuery,
+  ensurePages: backend.EnsurePages,
   updateCell: backend.UpdateCell,
   insertRow: backend.InsertRow,
   deleteRows: backend.DeleteRows,

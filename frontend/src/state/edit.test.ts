@@ -20,10 +20,10 @@ function loaded(gen = 1, rows: (string | null)[][] = [["1", "one"], ["2", "two"]
   let s = newSession("s1", "sqlite", "demo.db");
   s = reducer(s, { type: "catalog", payload: { session: "s1", kind: "sqlite", label: "demo.db", nodes: [node()] } });
   s = reducer(s, { type: "selectNode", key: "things" });
-  s = reducer(s, { type: "stream", payload: { session: "s1", gen, reason: "select", select: "", advance: 0 } });
+  s = reducer(s, { type: "stream", payload: { session: "s1", gen, reason: "select", select: "", advance: 0, replace: true } });
   return reducer(s, {
     type: "page",
-    payload: { session: "s1", gen, offset: 0, rows, ms: 4, final: true, loaded: rows.length },
+    payload: { session: "s1", gen, offset: 0, rows, ms: 4, final: true, loaded: rows.length, replace: true },
   });
 }
 
@@ -89,7 +89,7 @@ describe("inline editing", () => {
   it("closes an open editor when the stream restarts", () => {
     let s = loaded();
     s = reducer(s, { type: "beginEdit", row: 0, col: 1 });
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "refresh", select: "", advance: 0 } });
+    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "refresh", select: "", advance: 0, replace: true } });
     expect(s.editing).toBeNull();
   });
 

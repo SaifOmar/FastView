@@ -309,6 +309,15 @@ func (a *App) Refresh(id string) {
 	}
 }
 
+func (a *App) EnsurePages(id string, gen int, pages []int) error {
+	s, err := a.session(id)
+	if err != nil {
+		return err
+	}
+	s.EnsurePages(gen, pages)
+	return nil
+}
+
 // RunQuery runs one console statement and streams the result back.
 func (a *App) RunQuery(id, stmt string) error {
 	s, err := a.session(id)
@@ -318,15 +327,13 @@ func (a *App) RunQuery(id, stmt string) error {
 	return s.RunQuery(stmt)
 }
 
-// UpdateCell writes one cell, addressed by the row's primary key. advance moves
-// the grid's cursor once the reload lands: 1 for Enter committing downward, -1
-// for Shift+Tab, 0 to leave it where it was.
-func (a *App) UpdateCell(id, pkCol string, pkVal *string, col string, val *string, advance int) error {
+// UpdateCell writes one cell, addressed by the row's primary key.
+func (a *App) UpdateCell(id, pkCol string, pkVal *string, col string, val *string) (*core.WriteResult, error) {
 	s, err := a.session(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.UpdateCell(pkCol, cellBytes(pkVal), cellBytes(val), col, advance)
+	return s.UpdateCell(pkCol, cellBytes(pkVal), cellBytes(val), col)
 }
 
 // InsertRow writes a row the user filled in. Columns left out keep their

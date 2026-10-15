@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -122,17 +123,41 @@ func TestBrowseThroughTheBindings(t *testing.T) {
 	if err := a.SetFilter(opened.ID, "id > 3 AND id < 8"); err != nil {
 		t.Errorf("a valid filter was refused: %v", err)
 	}
-	waitForPages(t, &pages, 1)
-	if len(streams) == 0 {
-		t.Error("applying a filter should have re-issued the stream")
+	for i := 0; i < 2000 && len(streams) == 0; i++ {
+		time.Sleep(5 * time.Millisecond)
 	}
-	for _, row := range pages[0].Rows {
-		var id string
-		if row[0] != nil {
-			id = *row[0]
+	if len(streams) == 0 {
+		t.Fatal("applying a filter should have re-issued the stream")
+	}
+	gen := streams[len(streams)-1].Gen
+	var page core.WirePage
+	for i := 0; i < 2000; i++ {
+		for _, p := range pages {
+			if p.Gen == gen && p.Offset == 0 {
+				page = p
+				break
+			}
 		}
-		if id <= "3" || id >= "8" {
-			t.Errorf("row %q does not match the filter", id)
+		if page.Rows != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if page.Rows == nil {
+		t.Fatal("no page arrived for the filtered stream")
+	}
+	for _, row := range page.Rows {
+		if len(row) == 0 || row[0] == nil {
+			t.Errorf("a filtered row has no id: %v", row)
+			continue
+		}
+		id, err := strconv.Atoi(*row[0])
+		if err != nil {
+			t.Errorf("row id %q is not numeric: %v", *row[0], err)
+			continue
+		}
+		if id <= 3 || id >= 8 {
+			t.Errorf("row %d does not match the filter", id)
 		}
 	}
 

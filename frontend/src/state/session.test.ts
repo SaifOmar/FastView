@@ -22,50 +22,63 @@ function loaded(gen = 1, rows: (string | null)[][] = [["1", "one"], ["2", "two"]
   let s = newSession("s1", "sqlite", "demo.db");
   s = reducer(s, { type: "catalog", payload: { session: "s1", kind: "sqlite", label: "demo.db", nodes: [node()] } });
   s = reducer(s, { type: "selectNode", key: "things" });
-  s = reducer(s, { type: "stream", payload: { session: "s1", gen, reason: "select", select: "", advance: 0 } });
+  s = reducer(s, { type: "stream", payload: { session: "s1", gen, reason: "select", select: "", advance: 0, replace: true } });
   return reducer(s, {
     type: "page",
-    payload: { session: "s1", gen, offset: 0, rows, ms: 4, final: true, loaded: rows.length },
+    payload: { session: "s1", gen, offset: 0, rows, ms: 4, final: true, loaded: rows.length, replace: true },
   });
 }
 
 describe("session reducer: pages", () => {
   it("appends pages in order and stops loading on the last", () => {
     let s = newSession("s1", "sqlite", "demo.db");
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 7, reason: "select", select: "", advance: 0 } });
+    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 7, reason: "select", select: "", advance: 0, replace: true } });
     expect(s.loading).toBe(true);
 
     s = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 7, offset: 0, rows: [["1", "a"]], ms: 3, final: false, loaded: 1 },
+      payload: { session: "s1", gen: 7, offset: 0, rows: [["1", "a"]], ms: 3, final: false, loaded: 1, replace: true },
     });
     expect(s.rows).toHaveLength(1);
     expect(s.loading).toBe(true);
 
     s = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 7, offset: 1, rows: [["2", "b"]], ms: 2, final: true, loaded: 2 },
+      payload: { session: "s1", gen: 7, offset: 1, rows: [["2", "b"]], ms: 2, final: true, loaded: 2, replace: false },
     });
     expect(s.rows).toHaveLength(2);
     expect(s.loading).toBe(false);
   });
 
-  it("drops a page from a superseded generation", () => {
+  it("keeps old rows while a sort loads and drops a superseded page", () => {
     let s = loaded(1);
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "sort", select: "", advance: 0 } });
+    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "sort", select: "", advance: 0, replace: false } });
+    expect(s.rows).toHaveLength(3);
+    expect(s.loading).toBe(true);
     const before = s.rows.length;
     s = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 1, offset: before, rows: [["9", "stale"]], ms: 1, final: true, loaded: 99 },
+      payload: { session: "s1", gen: 1, offset: before, rows: [["9", "stale"]], ms: 1, final: true, loaded: 99, replace: false },
     });
-    expect(s.rows).toHaveLength(0);
+    expect(s.rows).toHaveLength(3);
+  });
+
+  it("replaces stale rows when the first sorted page arrives", () => {
+    let s = loaded(1);
+    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "sort", select: "", advance: 0, replace: false } });
+    s = reducer(s, {
+      type: "page",
+      payload: { session: "s1", gen: 2, offset: 0, rows: [["3", null], ["2", "two"]], ms: 1, final: false, loaded: 2, replace: true },
+    });
+    expect(s.rows).toEqual([["3", null], ["2", "two"]]);
+    expect(s.loading).toBe(true);
   });
 
   it("ignores a page that does not continue the stream", () => {
     const s = loaded(1);
     const after = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 1, offset: 99, rows: [["x", "y"]], ms: 1, final: true, loaded: 100 },
+      payload: { session: "s1", gen: 1, offset: 99, rows: [["x", "y"]], ms: 1, final: true, loaded: 100, replace: false },
     });
     expect(after.rows).toHaveLength(s.rows.length);
   });
@@ -157,65 +170,58 @@ describe("session reducer: writing", () => {
   });
 });
 
-describe("session reducer: the cursor after a write", () => {
-  it("keeps the row for an update", () => {
+describe("session reducer: optimistic writes without a reload", () => {
+  it("patches a cell and confirms the canonical row", () => {
+    let s = loaded();
+    s = reducer(s, { type: "patchCell", row: 1, col: 1, value: "edited" });
+    expect(s.rows[1][1]).toBe("edited");
+    s = reducer(s, { type: "confirmRow", index: 1, pkCol: "id", pkVal: "2", row: ["2", "canonical"] });
+    expect(s.rows[1][1]).toBe("canonical");
+  });
+
+  it("removes rows locally and moves the cursor to a neighbor", () => {
     let s = loaded();
     s = reducer(s, { type: "setCursor", row: 2, col: 0 });
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "write", select: "keep", advance: 0 } });
-    s = reducer(s, {
-      type: "page",
-      payload: { session: "s1", gen: 2, offset: 0, rows: [["1", "one"], ["2", "two"], ["3", "three"]], ms: 2, final: true, loaded: 3 },
-    });
-    expect(s.selRow).toBe(2);
+    s = reducer(s, { type: "removeRows", indexes: [1, 2] });
+    expect(s.rows).toEqual([["1", "one"]]);
+    expect(s.selRow).toBe(0);
+    expect(s.field).toBe("1");
   });
 
-  it("shifts up for a delete", () => {
+  it("merges a verify pass without clearing the grid", () => {
     let s = loaded();
-    s = reducer(s, { type: "setCursor", row: 2, col: 0 });
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "write", select: "shiftUp", advance: 0 } });
+    s = reducer(s, { type: "beginVerify" });
+    expect(s.verifying).toBe(true);
     s = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 2, offset: 0, rows: [["1", "one"], ["2", "two"]], ms: 2, final: true, loaded: 2 },
+      payload: { session: "s1", gen: 1, offset: 0, rows: [["1", "one"], ["2", "canonical"]], ms: 1, final: false, loaded: 3, replace: true },
     });
-    expect(s.selRow).toBe(1);
-  });
-
-  it("goes to the end for an insert, then steps on when Enter committed it", () => {
-    let s = loaded();
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "write", select: "end", advance: 1 } });
+    expect(s.rows).toEqual([["1", "one"], ["2", "canonical"], ["3", null]]);
+    expect(s.verifying).toBe(true);
     s = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 2, offset: 0, rows: [["1", "one"], ["2", "two"], ["3", "three"], ["4", "four"]], ms: 2, final: true, loaded: 4 },
+      payload: { session: "s1", gen: 1, offset: 2, rows: [["3", null]], ms: 1, final: true, loaded: 3, replace: true },
     });
-    // end lands on 3, and an Enter commit moves one further, clamped to the end.
-    expect(s.selRow).toBe(3);
+    expect(s.verifying).toBe(false);
+    expect(s.rows).toHaveLength(3);
   });
+});
 
-  it("consumes the intent, so an ordinary reload keeps the cursor but not the hint", () => {
+describe("session reducer: the cursor across an explicit refresh", () => {
+  it("restores the cursor and clamps it when the reload is shorter", () => {
     let s = loaded();
-    s = reducer(s, { type: "setCursor", row: 0, col: 0 });
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "write", select: "end", advance: 0 } });
+    s = reducer(s, { type: "setCursor", row: 1, col: 0 });
+    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 2, reason: "refresh", select: "", advance: 0, replace: true } });
     s = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 2, offset: 0, rows: [["1", "one"], ["2", "two"]], ms: 1, final: true, loaded: 2 },
+      payload: { session: "s1", gen: 2, offset: 0, rows: [["1", "one"], ["2", "two"], ["3", "three"]], ms: 1, final: true, loaded: 3, replace: true },
     });
     expect(s.selRow).toBe(1);
 
-    // A plain refresh keeps the cursor where the user left it. The old shell
-    // dropped it to the top of the table on every reload, because the intent
-    // was applied to a cursor the reset had already cleared.
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 3, reason: "refresh", select: "", advance: 0 } });
+    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 3, reason: "refresh", select: "", advance: 0, replace: true } });
     s = reducer(s, {
       type: "page",
-      payload: { session: "s1", gen: 3, offset: 0, rows: [["1", "one"], ["2", "two"], ["3", "three"]], ms: 1, final: true, loaded: 3 },
-    });
-    expect(s.selRow).toBe(1);
-
-    // And it clamps when the reload came back shorter than the cursor.
-    s = reducer(s, { type: "stream", payload: { session: "s1", gen: 4, reason: "refresh", select: "", advance: 0 } });
-    s = reducer(s, {
-      type: "page",
-      payload: { session: "s1", gen: 4, offset: 0, rows: [["1", "one"]], ms: 1, final: true, loaded: 1 },
+      payload: { session: "s1", gen: 3, offset: 0, rows: [["1", "one"]], ms: 1, final: true, loaded: 1, replace: true },
     });
     expect(s.selRow).toBe(0);
   });

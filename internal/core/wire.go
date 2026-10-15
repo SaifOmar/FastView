@@ -62,6 +62,7 @@ type WireStream struct {
 	Reason  string `json:"reason"`
 	Select  string `json:"select"`
 	Advance int    `json:"advance"`
+	Replace bool   `json:"replace"`
 }
 
 // WirePage is one fetched page, appended to whatever came before.
@@ -73,6 +74,12 @@ type WirePage struct {
 	MS      int64       `json:"ms"`
 	Final   bool        `json:"final"`
 	Loaded  int         `json:"loaded"`
+	Replace bool        `json:"replace"`
+}
+
+type WriteResult struct {
+	Row      []*string `json:"row"`
+	Verified bool      `json:"verified"`
 }
 
 // WireError is a stream failure for the grid's error panel.

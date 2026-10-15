@@ -10,10 +10,10 @@ import { Sidebar } from "./components/Sidebar";
 import { TabBar, type Tab } from "./components/TabBar";
 import { Toolbar } from "./components/Toolbar";
 import { Events_, api, copyToClipboard, errorText, onSession } from "./lib/api";
-import { visibleRowCount } from "./lib/columns";
+import { PAGE_SIZE, visibleRowCount } from "./lib/columns";
 import { parseFieldValue } from "./lib/fields";
 import { tsv, tsvRows } from "./lib/format";
-import { resolveKey, shouldPreventDefault, type Action, type Zone } from "./lib/keys";
+import { resolveKey, shouldPreventDefault, toolbarButtons, type Action, type Zone } from "./lib/keys";
 import { clampCol, clampRow } from "./lib/selection";
 import {
   cellAt,
@@ -34,7 +34,7 @@ type Session = { id: string; state: SessionState };
 
 const STATUS_MS = 6000;
 const ZONES: Zone[] = ["toolbar", "sidebar", "grid", "filter"];
-const TOOLBAR_ACTIONS = ["open", "export", "refresh", "detail", "insert", "delete"] as const;
+const TOOLBAR_ACTIONS = toolbarButtons;
 
 export default function App() {
   const PLACEHOLDER = "s0";
@@ -53,6 +53,7 @@ export default function App() {
 
   const sessionsRef = useRef<Session[]>([]);
   sessionsRef.current = sessions;
+  const requestedRef = useRef(new Map<string, Map<number, Set<number>>>());
   /**
    * Events for a session that does not exist yet are buffered rather than
    * dropped. The catalog lands the instant the connection opens, which is
@@ -96,6 +97,7 @@ export default function App() {
   const closeTab = useCallback(
     (id: string) => {
       void api.closeSession(id).catch(() => {});
+      requestedRef.current.delete(id);
       setSessions((all) => {
         const rest = all.filter((s) => s.id !== id);
         if (id === active) setActive(rest[rest.length - 1]?.id ?? "");
@@ -182,6 +184,33 @@ export default function App() {
   const filterRef = useRef<HTMLInputElement | null>(null);
   const viewportH = useRef(600);
 
+  const needPages = useCallback((s: SessionState, first: number, last: number) => {
+    if (s.pendingRow >= 0 || s.verifying || s.mode !== "data") return;
+    const have = s.rows.length;
+    if (last < have) return;
+    const startPage = Math.floor(have / PAGE_SIZE);
+    const endPage = Math.floor(last / PAGE_SIZE);
+    if (endPage < startPage) return;
+    let byGen = requestedRef.current.get(s.id);
+    if (!byGen) {
+      byGen = new Map();
+      requestedRef.current.set(s.id, byGen);
+    }
+    let seen = byGen.get(s.gen);
+    if (!seen) {
+      seen = new Set();
+      byGen.set(s.gen, seen);
+    }
+    const pages: number[] = [];
+    for (let p = startPage; p <= endPage; p++) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        pages.push(p);
+      }
+    }
+    if (pages.length === 0) return;
+    void api.ensurePages(s.id, s.gen, pages).catch((err) => status(s.id, errorText(err), true));
+  }, [status]);
 
   const pickNode = useCallback(
     (s: SessionState, key: string) => {
@@ -207,6 +236,10 @@ export default function App() {
 
   const save = useCallback(
     (s: SessionState, advance: number) => {
+      if (s.busy || s.verifying) {
+        status(s.id, "wait for the current write to finish", true);
+        return;
+      }
       const column = columnAt(s, s.col);
       if (!column) {
         status(s.id, "select a column to save", true);
@@ -218,25 +251,57 @@ export default function App() {
         status(s.id, `${column.name} is NOT NULL; NULL is not allowed`, true);
         return;
       }
-      dispatch(s.id, { type: "clearEditor" });
+      dispatch(s.id, { type: "commitEdit" });
 
-      // A row being filled in is written from everything typed into it, not
-      // from one cell: the user may have moved across several columns first.
       if (s.pendingRow >= 0) {
         const values = { ...s.pendingValues, [column.name]: parsed.value };
-        dispatch(s.id, { type: "discardInsert" });
-        void api.insertRow(s.id, Object.keys(values), Object.values(values)).catch((err) =>
-          status(s.id, errorText(err), true),
-        );
+        dispatch(s.id, { type: "beginVerify" });
+        dispatch(s.id, { type: "busy", on: true });
+        void (async () => {
+          try {
+            await api.insertRow(s.id, Object.keys(values), Object.values(values));
+            dispatch(s.id, { type: "clearEditor" });
+          } catch (err) {
+            dispatch(s.id, { type: "endVerify" });
+            status(s.id, errorText(err), true);
+          } finally {
+            dispatch(s.id, { type: "busy", on: false });
+          }
+        })();
         return;
       }
       const node = s.node;
       if (!node) return;
+      const row = s.selRow;
+      if (row < 0 || row >= s.rows.length) {
+        status(s.id, "select a row to save", true);
+        return;
+      }
       const pkIdx = node.columns.findIndex((c) => c.name === node.pkCol);
-      const pkVal = pkIdx >= 0 ? cellAt(s, s.selRow, pkIdx) : null;
-      void api
-        .updateCell(s.id, node.pkCol, pkVal, column.name, parsed.value, advance)
-        .catch((err) => status(s.id, errorText(err), true));
+      const pkVal = pkIdx >= 0 ? cellAt(s, row, pkIdx) : null;
+      const oldValue = cellAt(s, row, s.col);
+      dispatch(s.id, { type: "patchCell", row, col: s.col, value: parsed.value });
+      dispatch(s.id, { type: "busy", on: true });
+      const needsVerify = s.sortCol !== "" && column.name === s.sortCol;
+      if (needsVerify) dispatch(s.id, { type: "beginVerify" });
+      void (async () => {
+        try {
+          const result = await api.updateCell(s.id, node.pkCol, pkVal, column.name, parsed.value);
+          if (result && result.verified && result.row) {
+            dispatch(s.id, { type: "confirmRow", index: row, pkCol: node.pkCol, pkVal, row: result.row });
+          }
+          dispatch(s.id, { type: "revertField" });
+          if (advance !== 0) {
+            dispatch(s.id, { type: "setCursor", row: clampRow(row, advance, s.rows.length), col: s.col });
+          }
+        } catch (err) {
+          dispatch(s.id, { type: "patchCell", row, col: s.col, value: oldValue });
+          if (needsVerify) dispatch(s.id, { type: "endVerify" });
+          status(s.id, errorText(err), true);
+        } finally {
+          dispatch(s.id, { type: "busy", on: false });
+        }
+      })();
     },
     [dispatch, status],
   );
@@ -257,8 +322,10 @@ export default function App() {
 
   const deleteSelected = useCallback(
     (s: SessionState) => {
-      // An unfinished row was never written, so there is nothing to delete and
-      // nothing to confirm: asking would be a lie about the database.
+      if (s.busy || s.verifying) {
+        status(s.id, "wait for the current write to finish", true);
+        return;
+      }
       if (s.pendingRow >= 0) {
         revert(s);
         return;
@@ -269,9 +336,8 @@ export default function App() {
         return;
       }
       const pkIdx = node.columns.findIndex((c) => c.name === node.pkCol);
-      const refs = (s.selection.length > 0 ? s.selection : [s.selRow])
-        .filter((r) => r >= 0 && r < s.rows.length)
-        .map((r) => ({ col: node.pkCol, val: cellAt(s, r, pkIdx) }));
+      const indexes = (s.selection.length > 0 ? s.selection : [s.selRow]).filter((r) => r >= 0 && r < s.rows.length);
+      const refs = indexes.map((r) => ({ col: node.pkCol, val: cellAt(s, r, pkIdx) }));
       if (refs.length === 0) {
         status(s.id, "select a row first", true);
         return;
@@ -280,15 +346,31 @@ export default function App() {
         title:
           refs.length > 1 ? `Delete ${refs.length} rows from ${node.name}?` : `Delete this row from ${node.name}?`,
         message: "This cannot be undone.",
-        run: () => void api.deleteRows(s.id, refs).catch((err) => status(s.id, errorText(err), true)),
+        run: () => {
+          dispatch(s.id, { type: "removeRows", indexes });
+          dispatch(s.id, { type: "busy", on: true });
+          void (async () => {
+            try {
+              await api.deleteRows(s.id, refs);
+            } catch (err) {
+              status(s.id, errorText(err), true);
+            } finally {
+              dispatch(s.id, { type: "busy", on: false });
+            }
+          })();
+        },
       });
     },
-    [revert, status],
+    [dispatch, revert, status],
   );
 
   const insertRow = useCallback(
     (s: SessionState) => {
       if (!s.node) return;
+      if (s.busy || s.verifying || s.pendingRow >= 0) {
+        status(s.id, "finish the row you are already adding first", true);
+        return;
+      }
       void api
         .beginInsert(s.id)
         .then((row) => {
@@ -496,11 +578,11 @@ export default function App() {
           }
           break;
         case "insertRow":
-          if (s.busy) status(s.id, "wait for the current write to finish", true);
+          if (s.busy || s.verifying) status(s.id, "wait for the current write to finish", true);
           else insertRow(s);
           break;
         case "deleteRows":
-          if (s.busy) status(s.id, "wait for the current write to finish", true);
+          if (s.busy || s.verifying) status(s.id, "wait for the current write to finish", true);
           else deleteSelected(s);
           break;
         case "rowDetail":
@@ -670,6 +752,7 @@ export default function App() {
                   onViewport={(h) => {
                     viewportH.current = h;
                   }}
+                  onNeedRows={(first, last) => needPages(current, first, last)}
                   onSelect={(click) => selectCell(current, click)}
                   onOpenMenu={(req) => openMenu(current, req)}
                   onSort={(col) => sortBy(current, col)}

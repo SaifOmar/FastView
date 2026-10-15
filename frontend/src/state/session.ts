@@ -31,7 +31,7 @@ export type WireNode = {
 };
 
 export type WireCatalog = { session: string; kind: string; label: string; nodes: WireNode[] };
-export type WireStream = { session: string; gen: number; reason: string; select: string; advance: number };
+export type WireStream = { session: string; gen: number; reason: string; select: string; advance: number; replace: boolean };
 export type WirePage = {
   session: string;
   gen: number;
@@ -40,6 +40,7 @@ export type WirePage = {
   ms: number;
   final: boolean;
   loaded: number;
+  replace: boolean;
 };
 export type WireError = { session: string; gen: number; text: string };
 export type WireStatus = { session: string; text: string; isError: boolean };
@@ -75,6 +76,7 @@ export type SessionState = {
   /** The cell with an open inline editor, or null. */
   editing: { row: number; col: number } | null;
   busy: boolean;
+  verifying: boolean;
   pendingRow: number;
   pendingValues: Record<string, string | null>;
 
@@ -122,6 +124,7 @@ export function newSession(id: string, kind: string, label: string): SessionStat
     fieldError: "",
     editing: null,
     busy: false,
+    verifying: false,
     pendingRow: -1,
     pendingValues: {},
     filter: "",
@@ -162,6 +165,11 @@ export type Action =
   | { type: "clearEditor" }
   | { type: "revertField" }
   | { type: "busy"; on: boolean }
+  | { type: "beginVerify" }
+  | { type: "endVerify" }
+  | { type: "patchCell"; row: number; col: number; value: Cell }
+  | { type: "confirmRow"; index: number; pkCol: string; pkVal: Cell; row: Cell[] }
+  | { type: "removeRows"; indexes: number[] }
   | { type: "beginInsert"; row: number }
   | { type: "discardInsert" }
   | { type: "setPendingValue"; col: string; value: string | null }
@@ -214,10 +222,20 @@ export function reducer(state: SessionState, action: Action): SessionState {
     }
 
     case "stream": {
-      // A fresh stream throws the rows away. Where the cursor should land when
-      // it finishes is remembered here, because the stream resets the cursor
-      // itself: a write invalidates every page, so the rows come back
-      // asynchronously and nothing else would know where the user was.
+      if (!action.payload.replace) {
+        return {
+          ...state,
+          gen: action.payload.gen,
+          loading: true,
+          error: "",
+          lastMS: 0,
+          restoreRow: state.selRow,
+          editing: null,
+          verifying: false,
+          streamSelect: action.payload.select,
+          streamAdvance: action.payload.advance,
+        };
+      }
       const next: SessionState = {
         ...state,
         gen: action.payload.gen,
@@ -235,6 +253,7 @@ export function reducer(state: SessionState, action: Action): SessionState {
         baseline: "",
         fieldError: "",
         editing: null,
+        verifying: false,
         streamSelect: action.payload.select,
         streamAdvance: action.payload.advance,
       };
@@ -247,8 +266,54 @@ export function reducer(state: SessionState, action: Action): SessionState {
     case "page": {
       const p = action.payload;
       if (p.gen !== state.gen) return state; // superseded by a newer stream
-      // Pages arrive in order within a generation; anything else is a duplicate
-      // or a gap, and appending it would put the grid out of step with the table.
+      if (p.replace) {
+        if (state.verifying) {
+          const rows = state.rows.slice();
+          for (let i = 0; i < p.rows.length; i++) {
+            rows[p.offset + i] = p.rows[i];
+          }
+          if (p.final) {
+            const trimmed = rows.slice(0, p.offset + p.rows.length);
+            const selRow = Math.min(state.selRow, trimmed.length - 1);
+            return syncField({
+              ...state,
+              rows: trimmed,
+              lastMS: p.ms,
+              loading: false,
+              verifying: false,
+              busy: false,
+              pendingRow: -1,
+              pendingValues: {},
+              selRow,
+              selection: selRow >= 0 ? [selRow] : [],
+              anchor: selRow,
+            });
+          }
+          return { ...state, rows, lastMS: p.ms };
+        }
+        const rows = p.rows.slice();
+        const next: SessionState = {
+          ...state,
+          rows,
+          lastMS: p.ms,
+          loading: !p.final,
+        };
+        if (p.final) {
+          const selRow = applySelectHint(next.streamSelect, next.restoreRow, rows.length);
+          const advance = next.streamAdvance;
+          return syncField({
+            ...next,
+            streamSelect: "",
+            streamAdvance: 0,
+            restoreRow: -1,
+            selRow: advance !== 0 ? Math.min(Math.max(selRow + advance, 0), rows.length - 1) : selRow,
+            selection: selRow >= 0 ? [selRow] : [],
+            anchor: selRow,
+            loading: false,
+          });
+        }
+        return next;
+      }
       if (p.offset !== state.rows.length) return state;
       const rows = state.rows.concat(p.rows);
       const next: SessionState = {
@@ -385,6 +450,51 @@ export function reducer(state: SessionState, action: Action): SessionState {
 
     case "busy":
       return { ...state, busy: action.on };
+
+    case "beginVerify":
+      return { ...state, verifying: true };
+
+    case "endVerify":
+      return { ...state, verifying: false };
+
+    case "patchCell": {
+      if (action.row < 0 || action.row >= state.rows.length || action.col < 0) return state;
+      const rows = state.rows.slice();
+      const row = rows[action.row].slice();
+      row[action.col] = action.value;
+      rows[action.row] = row;
+      return { ...state, rows };
+    }
+
+    case "confirmRow": {
+      const pkIdx = state.node?.columns.findIndex((c) => c.name === action.pkCol) ?? -1;
+      let index = action.index;
+      if (index < 0 || index >= state.rows.length) {
+        index = state.rows.findIndex((row) => row[pkIdx] === action.pkVal);
+      }
+      if (index < 0 || index >= state.rows.length) return state;
+      const rows = state.rows.slice();
+      rows[index] = action.row.slice();
+      return syncField({ ...state, rows });
+    }
+
+    case "removeRows": {
+      const gone = new Set(action.indexes);
+      const rows = state.rows.filter((_, i) => !gone.has(i));
+      const selRow = state.selRow >= rows.length ? rows.length - 1 : state.selRow;
+      const text = fieldText(selRow >= 0 && state.col >= 0 && state.col < (rows[selRow]?.length ?? 0) ? (rows[selRow][state.col] ?? null) : null);
+      return {
+        ...state,
+        rows,
+        selRow,
+        selection: selRow >= 0 ? [selRow] : [],
+        anchor: selRow,
+        editing: null,
+        field: text,
+        baseline: text,
+        fieldError: "",
+      };
+    }
 
     case "beginInsert": {
       if (!state.node) return state;

@@ -29,6 +29,7 @@ type Props = {
   onRetry: () => void;
   /** Reports the viewport height, which is what PageUp and PageDn page by. */
   onViewport: (h: number) => void;
+  onNeedRows: (first: number, last: number) => void;
 };
 
 export function Grid({
@@ -45,6 +46,7 @@ export function Grid({
   onResize,
   onRetry,
   onViewport,
+  onNeedRows,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -71,6 +73,10 @@ export function Grid({
     ro.observe(el);
     return () => ro.disconnect();
   }, [onViewport]);
+
+  useEffect(() => {
+    onNeedRows(first, last);
+  }, [first, last, state.rows.length, state.gen, onNeedRows]);
 
   // Follow the cursor: keyboard navigation has to bring the row into view, and
   // this is the only place that knows where the viewport actually is.

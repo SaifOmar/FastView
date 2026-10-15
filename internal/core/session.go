@@ -47,15 +47,6 @@ const (
 	ReasonQuery   = "query"
 )
 
-// Where the grid should put its cursor once a write-triggered reload finishes.
-// A write invalidates every cached page, so the view reloads from scratch and
-// the cursor has to be re-established deliberately.
-const (
-	SelectKeep    = "keep"
-	SelectShiftUp = "shiftUp"
-	SelectEnd     = "end"
-)
-
 const (
 	// MaxPages caps one stream at 200 pages: the 100k-row flick-scroll limit.
 	MaxPages = 200
@@ -80,6 +71,10 @@ type EmitFunc func(name string, data any)
 // optional interface instead of extra Conn methods.
 type Queryer interface {
 	Query(ctx context.Context, stmt string, rowCap int) ([]db.Column, [][][]byte, error)
+}
+
+type RowFetcher interface {
+	FetchRow(ctx context.Context, table, pkCol string, pkVal []byte) ([]db.Column, [][]byte, error)
 }
 
 // ErrNoQueryer is returned when a connection cannot run console statements.
@@ -108,6 +103,7 @@ type Session struct {
 	emit  EmitFunc
 
 	queryer Queryer
+	fetcher RowFetcher
 
 	mu      sync.Mutex
 	conn    db.Conn
@@ -121,8 +117,6 @@ type Session struct {
 	gen     int
 	loaded  int
 	pending *pendingInsert
-	sel     string
-	advance int
 
 	cancel       context.CancelFunc
 	writeCancel  context.CancelFunc
@@ -144,6 +138,9 @@ func New(id string, c db.Conn, q Queryer, kind, label string, nodes []db.Node, e
 	}
 	if w, ok := c.(db.Writer); ok {
 		s.writer = w
+	}
+	if f, ok := c.(RowFetcher); ok {
+		s.fetcher = f
 	}
 	s.cache = db.NewRowCache(s.fetchPage, 64)
 	s.emit(EventCatalog, WireCatalog{Session: id, Kind: kind, Label: label, Nodes: WireNodes(nodes)})
@@ -232,7 +229,7 @@ func (s *Session) SelectNode(key string) error {
 	s.filter = ""
 	gen := s.resetStreamLocked()
 	s.mu.Unlock()
-	s.restart(gen, ReasonSelect)
+	s.restart(gen, ReasonSelect, true, []int{0})
 	return nil
 }
 
@@ -251,7 +248,7 @@ func (s *Session) SetSort(col string, dir db.SortDir) error {
 	s.sortCol, s.sortDir = col, dir
 	gen := s.resetStreamLocked()
 	s.mu.Unlock()
-	s.restart(gen, ReasonSort)
+	s.restart(gen, ReasonSort, false, []int{0})
 	return nil
 }
 
@@ -271,7 +268,7 @@ func (s *Session) SetFilter(fragment string) error {
 	s.filter = fragment
 	gen := s.resetStreamLocked()
 	s.mu.Unlock()
-	s.restart(gen, ReasonFilter)
+	s.restart(gen, ReasonFilter, false, []int{0})
 	return nil
 }
 
@@ -286,7 +283,7 @@ func (s *Session) Refresh() {
 	s.cancelScopeLocked()
 	gen := s.resetStreamLocked()
 	s.mu.Unlock()
-	s.restart(gen, ReasonRefresh)
+	s.restart(gen, ReasonRefresh, true, []int{0})
 }
 
 // checkSortColLocked refuses a sort column the catalog does not know. The
@@ -305,19 +302,15 @@ func (s *Session) checkSortColLocked(col string) error {
 }
 
 // restart announces a fresh stream and starts fetching it.
-func (s *Session) restart(gen int, reason string) {
-	s.mu.Lock()
-	sel, advance := s.sel, s.advance
-	s.sel, s.advance = "", 0
-	s.mu.Unlock()
-	s.emit(EventStream, WireStream{Session: s.id, Gen: gen, Reason: reason, Select: sel, Advance: advance})
-	s.loadPages(gen)
+func (s *Session) restart(gen int, reason string, replace bool, initial []int) {
+	s.emit(EventStream, WireStream{Session: s.id, Gen: gen, Reason: reason, Replace: replace})
+	s.loadPages(gen, initial, true, false)
 }
 
 // loadPages fetches the stream page by page until a short page, the cap, a
 // cancellation, or a newer generation. Every page is announced as it lands, so
 // the grid fills progressively instead of waiting for the whole stream.
-func (s *Session) loadPages(gen int) {
+func (s *Session) loadPages(gen int, pages []int, firstReplace bool, allReplace bool) {
 	s.mu.Lock()
 	if !s.hasNode {
 		s.mu.Unlock()
@@ -334,9 +327,19 @@ func (s *Session) loadPages(gen int) {
 	ctx, done := s.queryScopeLocked()
 	s.mu.Unlock()
 
+	if pages == nil {
+		pages = make([]int, 0, MaxPages)
+		for p := 0; p < MaxPages; p++ {
+			pages = append(pages, p)
+		}
+	}
 	go func() {
 		defer done()
-		for p := 0; p < MaxPages; p++ {
+		first := true
+		for _, p := range pages {
+			if p < 0 || p >= MaxPages {
+				return
+			}
 			// A row the user is filling in lives at the end of the loaded set, so
 			// paging would slide it up as pages landed underneath. Paging resumes
 			// when the row is written or discarded.
@@ -347,6 +350,69 @@ func (s *Session) loadPages(gen int) {
 			pg, err := s.cache.Get(ctx, key, p)
 			ms := time.Since(t0).Milliseconds()
 			if ctx.Err() != nil || s.Gen() != gen {
+				return
+			}
+			if err != nil {
+				s.emit(EventError, WireError{Session: s.id, Gen: gen, Text: err.Error()})
+				return
+			}
+			final := len(pg.Rows) < db.PageSize || p == MaxPages-1
+			replace := allReplace || (firstReplace && first)
+			first = false
+			loaded := 0
+			if !allReplace {
+				loaded = s.addLoaded(len(pg.Rows))
+			}
+			s.emit(EventPage, WirePage{
+				Session: s.id,
+				Gen:     gen,
+				Offset:  pg.Offset,
+				Rows:    WireRows(pg.Rows, node.Columns),
+				MS:      ms,
+				Final:   final,
+				Loaded:  loaded,
+				Replace: replace,
+			})
+			if final {
+				return
+			}
+		}
+	}()
+}
+
+func (s *Session) EnsurePages(gen int, pages []int) {
+	s.mu.Lock()
+	if !s.hasNode || gen != s.gen {
+		s.mu.Unlock()
+		return
+	}
+	node, sortCol, sortDir, filter := s.node, s.sortCol, s.sortDir, s.filter
+	key := db.CacheKey{
+		ConnID:  s.id,
+		Table:   NodeKey(node),
+		SortCol: sortCol,
+		SortDir: sortDir,
+		Filter:  filter,
+	}
+	s.mu.Unlock()
+	go func() {
+		for _, p := range pages {
+			if p < 0 || p >= MaxPages {
+				return
+			}
+			if s.Gen() != gen || s.PendingRow() >= 0 {
+				return
+			}
+			s.mu.Lock()
+			closed := s.conn == nil
+			s.mu.Unlock()
+			if closed {
+				return
+			}
+			t0 := time.Now()
+			pg, err := s.cache.Get(context.Background(), key, p)
+			ms := time.Since(t0).Milliseconds()
+			if s.Gen() != gen {
 				return
 			}
 			if err != nil {
@@ -370,6 +436,75 @@ func (s *Session) loadPages(gen int) {
 	}()
 }
 
+func (s *Session) verifyLoaded(have int) {
+	s.mu.Lock()
+	if !s.hasNode {
+		s.mu.Unlock()
+		return
+	}
+	node, sortCol, sortDir, filter := s.node, s.sortCol, s.sortDir, s.filter
+	key := db.CacheKey{
+		ConnID:  s.id,
+		Table:   NodeKey(node),
+		SortCol: sortCol,
+		SortDir: sortDir,
+		Filter:  filter,
+	}
+	gen := s.gen
+	s.mu.Unlock()
+	pages := have / db.PageSize
+	if have%db.PageSize != 0 {
+		pages++
+	}
+	if pages < 1 {
+		pages = 1
+	}
+	if pages > MaxPages {
+		pages = MaxPages
+	}
+	list := make([]int, 0, pages)
+	for p := 0; p < pages; p++ {
+		list = append(list, p)
+	}
+	go func() {
+		for _, p := range list {
+			if s.Gen() != gen || s.PendingRow() >= 0 {
+				return
+			}
+			s.mu.Lock()
+			closed := s.conn == nil
+			s.mu.Unlock()
+			if closed {
+				return
+			}
+			t0 := time.Now()
+			pg, err := s.cache.Get(context.Background(), key, p)
+			ms := time.Since(t0).Milliseconds()
+			if s.Gen() != gen {
+				return
+			}
+			if err != nil {
+				s.emit(EventError, WireError{Session: s.id, Gen: gen, Text: err.Error()})
+				return
+			}
+			final := p == len(list)-1
+			s.emit(EventPage, WirePage{
+				Session: s.id,
+				Gen:     gen,
+				Offset:  pg.Offset,
+				Rows:    WireRows(pg.Rows, node.Columns),
+				MS:      ms,
+				Final:   final,
+				Loaded:  have,
+				Replace: true,
+			})
+			if len(pg.Rows) < db.PageSize {
+				return
+			}
+		}
+	}()
+}
+
 // Gen is the current stream generation; a loader whose generation no longer
 // matches has been superseded and must drop its result.
 func (s *Session) Gen() int {
@@ -385,6 +520,12 @@ func (s *Session) addLoaded(n int) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loaded += n
+	return s.loaded
+}
+
+func (s *Session) loadedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.loaded
 }
 
@@ -501,29 +642,37 @@ func (s *Session) EndInsert() bool {
 	return true
 }
 
-// UpdateCell writes one cell, addressed by the row's primary key. advance moves
-// the grid's cursor once the reload lands: 1 for Enter committing downward, -1 for
-// Shift+Tab, 0 to leave it alone.
-func (s *Session) UpdateCell(pkCol string, pkVal, val []byte, col string, advance int) error {
+func (s *Session) UpdateCell(pkCol string, pkVal, val []byte, col string) (*WriteResult, error) {
 	s.mu.Lock()
 	node, w, err := s.writeTargetLocked(pkCol, col)
 	if err != nil {
 		s.mu.Unlock()
-		return err
+		return nil, err
 	}
+	table := NodeKey(node)
+	sortCol := s.sortCol
+	key := db.CacheKey{ConnID: s.id, Table: table, SortCol: sortCol, SortDir: s.sortDir, Filter: s.filter}
 	ctx, done := s.writeScopeLocked()
 	s.mu.Unlock()
-
-	s.runWrite(ctx, done, "update", func(ctx context.Context) error {
-		return w.UpdateCell(ctx, NodeKey(node), pkCol, pkVal, col, val)
-	}, SelectKeep, advance)
-	return nil
+	defer done()
+	if err := w.UpdateCell(ctx, table, pkCol, pkVal, col, val); err != nil {
+		return nil, err
+	}
+	s.cache.Invalidate(key)
+	if sortCol != "" && col == sortCol {
+		s.verifyLoaded(s.loadedCount())
+		return &WriteResult{Verified: false}, nil
+	}
+	if s.fetcher == nil {
+		return &WriteResult{Verified: false}, nil
+	}
+	cols, row, err := s.fetcher.FetchRow(ctx, table, pkCol, pkVal)
+	if err != nil {
+		return &WriteResult{Verified: false}, nil
+	}
+	return &WriteResult{Row: WireRows([][][]byte{row}, cols)[0], Verified: true}, nil
 }
 
-// InsertRow writes the row the user filled in. The key is left out of the
-// statement when the user did not type one, so the database assigns it; only
-// columns actually supplied are sent, because a column nobody touched should
-// fall back to its default rather than to NULL.
 func (s *Session) InsertRow(cols []string, vals [][]byte) error {
 	if len(cols) == 0 {
 		return errors.New("type something into the new row before saving")
@@ -541,17 +690,24 @@ func (s *Session) InsertRow(cols []string, vals [][]byte) error {
 		s.mu.Unlock()
 		return err
 	}
+	table := NodeKey(node)
+	key := db.CacheKey{ConnID: s.id, Table: table, SortCol: s.sortCol, SortDir: s.sortDir, Filter: s.filter}
+	s.pending = nil
 	ctx, done := s.writeScopeLocked()
 	s.mu.Unlock()
-
-	s.runWrite(ctx, done, "insert", func(ctx context.Context) error {
-		return w.InsertRow(ctx, NodeKey(node), cols, vals)
-	}, SelectEnd, 0)
+	defer done()
+	if err := w.InsertRow(ctx, table, cols, vals); err != nil {
+		return err
+	}
+	s.cache.Invalidate(key)
+	s.mu.Lock()
+	s.loaded++
+	have := s.loaded
+	s.mu.Unlock()
+	s.verifyLoaded(have)
 	return nil
 }
 
-// DeleteRows removes the rows identified by their primary keys, in the order
-// given, and reports how many statements were run.
 func (s *Session) DeleteRows(refs []db.RowIdentity) (int, error) {
 	if len(refs) == 0 {
 		return 0, nil
@@ -569,17 +725,25 @@ func (s *Session) DeleteRows(refs []db.RowIdentity) (int, error) {
 			return 0, fmt.Errorf("%s is not the primary key of %s", r.Col, node.Name)
 		}
 	}
+	table := NodeKey(node)
+	key := db.CacheKey{ConnID: s.id, Table: table, SortCol: s.sortCol, SortDir: s.sortDir, Filter: s.filter}
 	ctx, done := s.writeScopeLocked()
 	s.mu.Unlock()
-
-	s.runWrite(ctx, done, "delete", func(ctx context.Context) error {
-		for _, r := range refs {
-			if err := w.DeleteRow(ctx, NodeKey(node), r.Col, r.Val); err != nil {
-				return err
-			}
+	defer done()
+	for _, r := range refs {
+		if err := w.DeleteRow(ctx, table, r.Col, r.Val); err != nil {
+			s.cache.Invalidate(key)
+			s.verifyLoaded(s.loadedCount())
+			return 0, err
 		}
-		return nil
-	}, SelectShiftUp, 0)
+	}
+	s.cache.Invalidate(key)
+	s.mu.Lock()
+	s.loaded -= len(refs)
+	if s.loaded < 0 {
+		s.loaded = 0
+	}
+	s.mu.Unlock()
 	return len(refs), nil
 }
 
@@ -642,38 +806,6 @@ func (s *Session) checkInsertLocked(node db.Node, cols []string, vals [][]byte) 
 		}
 	}
 	return nil
-}
-
-// runWrite announces the write, runs it off the caller's goroutine, then reloads
-// the view. A write that fails leaves the view alone: the reload only happens
-// once the statement is known to have landed.
-//
-// sel is where the grid should put its cursor after the reload and advance
-// moves it by that many rows (1 for Enter committing downward, -1 for
-// Shift+Tab); zero leaves it where it was.
-func (s *Session) runWrite(ctx context.Context, done context.CancelFunc, kind string, do func(context.Context) error, sel string, advance int) {
-	s.Status(kind+"…", false)
-	go func() {
-		defer done()
-		err := do(ctx)
-		if ctx.Err() != nil {
-			return // cancelled: nothing was applied, so there is nothing to report
-		}
-		if err != nil {
-			s.Status(kind+" failed: "+err.Error(), true)
-			return
-		}
-		s.Status(kind+" ok", false)
-
-		// Every cached page predates the write, so drop them all and reload.
-		s.mu.Lock()
-		s.cache.InvalidateConn(s.id)
-		s.sel, s.advance = sel, advance
-		s.cancelScopeLocked()
-		gen := s.resetStreamLocked()
-		s.mu.Unlock()
-		s.restart(gen, ReasonWrite)
-	}()
 }
 
 // ExportCSV writes the current view to path, or just the rows handed in when
@@ -777,7 +909,7 @@ func (s *Session) RunQuery(stmt string) error {
 			return
 		}
 		s.emit(EventColumns, WireColumns{Session: s.id, Columns: WireColumnsOf(cols)})
-		s.emit(EventStream, WireStream{Session: s.id, Gen: gen, Reason: ReasonQuery})
+		s.emit(EventStream, WireStream{Session: s.id, Gen: gen, Reason: ReasonQuery, Replace: true})
 		for off := 0; off < len(rows); off += db.PageSize {
 			end := min(off+db.PageSize, len(rows))
 			s.emit(EventPage, WirePage{
