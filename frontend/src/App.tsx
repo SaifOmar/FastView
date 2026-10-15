@@ -37,8 +37,11 @@ const ZONES: Zone[] = ["toolbar", "sidebar", "grid", "filter"];
 const TOOLBAR_ACTIONS = ["open", "export", "refresh", "detail", "insert", "delete"] as const;
 
 export default function App() {
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [active, setActive] = useState("");
+  const PLACEHOLDER = "s0";
+  const [sessions, setSessions] = useState<Session[]>([
+    { id: PLACEHOLDER, state: newSession(PLACEHOLDER, "none", "New tab") },
+  ]);
+  const [active, setActive] = useState(PLACEHOLDER);
   const [recents, setRecents] = useState<Awaited<ReturnType<typeof api.recents>>>([]);
   const [zone, setZone] = useState<Zone>("grid");
   const [toolbarCursor, setToolbarCursor] = useState(0);
@@ -145,22 +148,27 @@ export default function App() {
     if (started.current) return;
     started.current = true;
     void (async () => {
-      setRecents(await api.recents());
-      const arg = await api.startupArg();
-      if (arg === "") {
-        newTab();
-        return;
+      // A rejected call here must not take the whole start-up with it: the
+      // connect screen is usable without a recents list.
+      try {
+        setRecents(await api.recents());
+      } catch {
+        setRecents([]);
       }
+      const arg = await api.startupArg();
+      if (arg === "") return;
       try {
         const res = await api.openSQLite(arg);
         addTab(res.id, res.label, res.kind);
         setRecents(await api.recents());
+        // The placeholder was never connected, so a database named on the
+        // command line replaces it rather than opening beside it.
+        setSessions((all) => all.filter((s) => s.id !== PLACEHOLDER));
       } catch (err) {
-        const id = newTab();
-        status(id, errorText(err), true);
+        status(PLACEHOLDER, errorText(err), true);
       }
     })();
-  }, [addTab, newTab, status]);
+  }, [addTab, status]);
 
   useEffect(() => {
     const applied =

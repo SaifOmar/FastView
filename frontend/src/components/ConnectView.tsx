@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { OpenResult } from "../../bindings/fastview/models";
 import { api, errorText, type WireRecent } from "../lib/api";
+import { Select } from "./Select";
 import { baseName } from "../lib/format";
 import type { PGConfig } from "../../bindings/fastview/models";
 
@@ -12,6 +13,9 @@ type Props = {
 };
 
 const EMPTY_PG: PGConfig = { host: "", port: 5432, database: "", user: "", password: "", sslMode: "prefer" };
+
+// The modes libpq accepts, in the order the connect screen has always offered.
+const SSL_MODES = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
 
 /**
  * ConnectView is what a tab shows before it has a database: a path field with a
@@ -92,7 +96,7 @@ export function ConnectView({ recents, onOpened, onStatus }: Props) {
 
         <div className="card">
           <h2>SQLite</h2>
-          <div className="field mono">
+          <div className="field mono two">
             <label htmlFor="sqlite-path">Path</label>
             <input
               id="sqlite-path"
@@ -109,8 +113,8 @@ export function ConnectView({ recents, onOpened, onStatus }: Props) {
               Browse…
             </button>
           </div>
-          <div className="row">
-            <button className="btn grow" disabled={path.trim() === "" || busy} onClick={() => void openSQLite(path)}>
+          <div className="field actions">
+            <button className="btn" disabled={path.trim() === "" || busy} onClick={() => void openSQLite(path)}>
               Open
             </button>
           </div>
@@ -132,7 +136,7 @@ export function ConnectView({ recents, onOpened, onStatus }: Props) {
             <label htmlFor="pg-host">Host</label>
             <input id="pg-host" value={pg.host} onChange={(e) => setPg({ ...pg, host: e.target.value })} />
           </div>
-          <div className="field">
+          <div className="field two">
             <label htmlFor="pg-port">Port</label>
             <input
               id="pg-port"
@@ -140,15 +144,19 @@ export function ConnectView({ recents, onOpened, onStatus }: Props) {
               value={pg.port}
               onChange={(e) => setPg({ ...pg, port: Number(e.target.value) })}
             />
-            <label htmlFor="pg-db" style={{ width: 70 }}>
+            <label htmlFor="pg-db" className="labeled">
               Database
             </label>
             <input id="pg-db" value={pg.database} onChange={(e) => setPg({ ...pg, database: e.target.value })} />
           </div>
-          <div className="field">
+          <div className="field two">
             <label htmlFor="pg-user">User</label>
             <input id="pg-user" value={pg.user} onChange={(e) => setPg({ ...pg, user: e.target.value })} />
+            <label htmlFor="pg-pass" className="labeled">
+              Password
+            </label>
             <input
+              id="pg-pass"
               type="password"
               placeholder="password"
               value={pg.password}
@@ -157,19 +165,19 @@ export function ConnectView({ recents, onOpened, onStatus }: Props) {
           </div>
           <div className="field">
             <label htmlFor="pg-ssl">sslmode</label>
-            <select id="pg-ssl" value={pg.sslMode} onChange={(e) => setPg({ ...pg, sslMode: e.target.value })}>
-              {["disable", "allow", "prefer", "require", "verify-ca", "verify-full"].map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+            <Select
+              id="pg-ssl"
+              label="sslmode"
+              value={pg.sslMode}
+              onChange={(v) => setPg({ ...pg, sslMode: v })}
+              options={SSL_MODES.map((m) => ({ value: m, label: m }))}
+            />
           </div>
-          <div className="row">
-            <button className="btn grow" disabled={busy} onClick={() => void testPostgres()}>
+          <div className="field actions">
+            <button className="btn" disabled={busy} onClick={() => void testPostgres()}>
               Test
             </button>
-            <button className="btn grow" disabled={busy || pg.host.trim() === ""} onClick={() => void openPostgres()}>
+            <button className="btn" disabled={busy || pg.host.trim() === ""} onClick={() => void openPostgres()}>
               Connect
             </button>
           </div>

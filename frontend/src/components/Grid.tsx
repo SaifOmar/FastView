@@ -113,11 +113,12 @@ export function Grid({
     [widths, state.rows.length],
   );
 
-  const resize = useRef<{ col: number; startX: number; startW: number } | null>(null);
+  const resize = useRef<{ col: number; startX: number; startW: number; moved: boolean } | null>(null);
   useEffect(() => {
     const move = (e: PointerEvent) => {
       const drag = resize.current;
       if (!drag || !state.node) return;
+      drag.moved = true;
       const table = { ...(state.widths[state.nodeKey] ?? {}) };
       table[state.node.columns[drag.col].name] = clampWidth(drag.startW + (e.clientX - drag.startX));
       onResize({ ...state.widths, [state.nodeKey]: table });
@@ -157,7 +158,11 @@ export function Grid({
             className="colhead"
             style={{ width: widths[i] }}
             title={`${col.name} ${col.dbType}${col.nullable ? "" : " NOT NULL"}`}
-            onClick={() => onSort(col.name)}
+            onClick={() => {
+              // Releasing a resize on the same header is not a request to sort.
+              if (resize.current?.moved) return;
+              onSort(col.name);
+            }}
           >
             <span className="name">{col.name}</span>
             {state.sortCol === col.name ? <span className="sort">{state.sortDir === 1 ? "▲" : "▼"}</span> : null}
@@ -168,7 +173,7 @@ export function Grid({
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                resize.current = { col: i, startX: e.clientX, startW: widths[i] };
+                resize.current = { col: i, startX: e.clientX, startW: widths[i], moved: false };
               }}
             />
           </div>

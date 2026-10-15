@@ -14,19 +14,21 @@ export const GRIP = 6;
 export const OVERSCAN = 8;
 
 /**
- * widthsFor is the width of every column in effect: the user's resized widths
- * for this table when the count still matches, the defaults otherwise. A count
- * mismatch means the schema changed underneath a stored width, and a stale
- * store would misalign the whole grid.
+ * widthsFor is the width of every column in effect: the defaults, with the
+ * user's resized widths drawn over them.
+ *
+ * The store is treated as sparse on both ends. A missing entry keeps the default
+ * for that column, and an entry naming a column the schema no longer has is
+ * ignored — so a resize of one column sticks, and an ALTER underneath the session
+ * does not misalign the grid. The earlier shape, which demanded that the stored
+ * map carry every column, threw the whole store away the first time only one
+ * column was dragged.
  */
 export function widthsFor(state: SessionState): number[] {
   const cols = state.node?.columns ?? state.queryCols;
   if (cols.length === 0) return [];
   const stored = state.widths[state.nodeKey];
-  if (stored && Object.keys(stored).length === cols.length) {
-    return cols.map((c, i) => clampWidth(stored[c.name] ?? defaultWidth(i, c.encoding)));
-  }
-  return cols.map((_, i) => defaultWidth(i, cols[i].encoding));
+  return cols.map((c, i) => clampWidth(stored?.[c.name] ?? defaultWidth(i, c.encoding)));
 }
 
 /** defaultWidth gives the first text column room and everything else a fixed size. */

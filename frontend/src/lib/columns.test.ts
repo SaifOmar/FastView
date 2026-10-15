@@ -106,12 +106,24 @@ describe("widthsFor", () => {
     expect(widthsFor(resized)).toEqual([240, 90, 310]);
   });
 
-  it("drops a stored width when the column count no longer matches", () => {
-    // The schema changed under the session: a stale width would misalign
-    // everything after it.
+  it("keeps a stored width per column and ignores ones the schema dropped", () => {
     const state = withNode(newSession("s1", "sqlite", "x.db"));
-    const stale = reducer(state, { type: "widths", widths: { things: { c0: 400 } } });
-    expect(widthsFor(stale)[0]).toBe(FIRST_WIDTH);
+    // c0 kept its width, c2 is new so far, and "gone" is a column the schema no
+    // longer has. The first two stick; the third is simply never read.
+    const stale = reducer(state, {
+      type: "widths",
+      widths: { things: { c0: 240, gone: 400 } },
+    });
+    expect(widthsFor(stale)).toEqual([240, DEFAULT_WIDTH, DEFAULT_WIDTH]);
+  });
+
+  it("keeps one dragged column without needing the whole table resized", () => {
+    // One dragged column used to produce a single-entry store that the count
+    // check then threw away, so resizing did nothing at all.
+    const state = withNode(newSession("s1", "sqlite", "x.db"));
+    const resized = reducer(state, { type: "widths", widths: { things: { c1: 90 } } });
+    expect(widthsFor(resized)[1]).toBe(90);
+    expect(widthsFor(resized)[0]).toBe(FIRST_WIDTH);
   });
 
   it("clamps a resize to the minimum", () => {
