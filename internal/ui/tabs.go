@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -38,6 +37,7 @@ type TabState struct {
 	totalRows       int
 	totalFinal      bool
 	generation      int
+	lastStreamGen   int
 	loading         bool
 	loadError       string
 	filterText      string
@@ -277,16 +277,20 @@ func (u *UI) renderTabBar(c *ui.Context) {
 		ui.Divider(c).Height(20)
 		selectedTheme := 0
 		switch u.svc.ThemePreference() {
+		case "omarchy":
+			selectedTheme = 0
 		case "light":
-			selectedTheme = 1
-		case "dark":
 			selectedTheme = 2
+		case "dark":
+			selectedTheme = 3
+		default:
+			selectedTheme = 1
 		}
-		if ui.Segmented(c, &selectedTheme, "System", "Light", "Dark").Label("Theme").Clicked() {
-			themes := []string{"system", "light", "dark"}
+		if ui.Segmented(c, &selectedTheme, "Omarchy", "System", "Light", "Dark").Label("Theme").Changed() {
+			themes := []string{"omarchy", "system", "light", "dark"}
 			theme := themes[selectedTheme]
 			u.svc.SetThemePreference(theme)
-			mygo.Theme.SetSource(themeSource(theme))
+			c.Invalidate()
 		}
 	})
 	if closeID != "" {

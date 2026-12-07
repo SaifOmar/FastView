@@ -327,8 +327,15 @@ func (s *Session) checkSortColLocked(col string) error {
 
 // restart announces a fresh stream and starts fetching it.
 func (s *Session) restart(gen int, reason string, replace bool, initial []int) {
+	s.mu.Lock()
+	if !s.hasNode || s.gen != gen {
+		s.mu.Unlock()
+		return
+	}
+	nodeKey := NodeKey(s.node)
+	s.mu.Unlock()
 	s.emit(EventLoading, WireLoading{Session: s.id, Loading: true})
-	s.emit(EventStream, WireStream{Session: s.id, Gen: gen, Reason: reason, Replace: replace})
+	s.emit(EventStream, WireStream{Session: s.id, NodeKey: nodeKey, Gen: gen, Reason: reason, Replace: replace})
 	s.loadPages(gen, initial, true, false)
 }
 

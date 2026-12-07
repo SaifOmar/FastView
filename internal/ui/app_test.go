@@ -9,6 +9,37 @@ import (
 	"fastview/internal/core"
 )
 
+func TestThemeSegmentsApplyLightDarkAndOmarchyThemes(t *testing.T) {
+	svc := &testService{theme: "system"}
+	u := New(svc)
+	omarchy := omarchyTheme(map[string]string{"mode": "dark", "background": "#123456", "accent": "#d1b897"})
+	u.omarchyTheme = &omarchy
+	var got uitest.Theme
+	tester := uitest.NewTester(func(c *uitest.Context) {
+		u.View(c)
+		got = *c.Theme()
+	}, 1000, 700)
+
+	if err := tester.Click("Light"); err != nil {
+		t.Fatal(err)
+	}
+	if svc.theme != "light" || got.Dark {
+		t.Fatalf("light selection: preference=%q dark=%v", svc.theme, got.Dark)
+	}
+	if err := tester.Click("Dark"); err != nil {
+		t.Fatal(err)
+	}
+	if svc.theme != "dark" || !got.Dark {
+		t.Fatalf("dark selection: preference=%q dark=%v", svc.theme, got.Dark)
+	}
+	if err := tester.Click("Omarchy"); err != nil {
+		t.Fatal(err)
+	}
+	if svc.theme != "omarchy" || !got.Dark || got.Background != uitest.Hex("#123456") {
+		t.Fatalf("Omarchy selection: preference=%q theme=%+v", svc.theme, got)
+	}
+}
+
 type testService struct {
 	theme            string
 	startupArg       string

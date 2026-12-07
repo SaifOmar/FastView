@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 
@@ -20,6 +19,7 @@ func (u *UI) renderPalette(c *ui.Context) {
 		{ID: "inspector", Title: "Toggle Row Inspector", Detail: "Action", Keywords: "details"},
 		{ID: "export-csv", Title: "Export CSV", Detail: "Action", Keywords: "download"},
 		{ID: "theme:system", Title: "Theme: System", Detail: "Action"},
+		{ID: "theme:omarchy", Title: "Theme: Omarchy", Detail: "Action"},
 		{ID: "theme:light", Title: "Theme: Light", Detail: "Action"},
 		{ID: "theme:dark", Title: "Theme: Dark", Detail: "Action"},
 	}
@@ -85,10 +85,10 @@ func (u *UI) runPaletteCommand(c *ui.Context, id string) {
 		}
 	case "export-csv":
 		u.exportCSV(c, tab)
-	case "theme:system", "theme:light", "theme:dark":
+	case "theme:system", "theme:omarchy", "theme:light", "theme:dark":
 		theme := id[len("theme:"):]
 		u.svc.SetThemePreference(theme)
-		mygo.Theme.SetSource(themeSource(theme))
+		c.Invalidate()
 	default:
 		if len(id) > len("table:") && id[:len("table:")] == "table:" && tab != nil {
 			key := id[len("table:"):]

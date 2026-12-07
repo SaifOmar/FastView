@@ -60,6 +60,9 @@ type UI struct {
 	statusText       string
 	statusIsErr      bool
 	palette          command.State
+	themeMu          sync.RWMutex
+	omarchyTheme     *ui.Theme
+	themeWatchOnce   sync.Once
 }
 
 func New(svc Service) *UI {
@@ -69,6 +72,7 @@ func New(svc Service) *UI {
 	u.activeTabID = first.id
 	u.recents = svc.Recents()
 	u.savedConnections = svc.SavedConnections()
+	u.reloadOmarchyTheme()
 
 	svc.SetOnEvent(u.handleEvent)
 
@@ -87,9 +91,14 @@ func New(svc Service) *UI {
 }
 
 func (u *UI) ConfigureTheme() {
-	mygo.Theme.SetSource(themeSource(u.svc.ThemePreference()))
+	mygo.Theme.SetSource(mygo.ThemeSystem)
 	mygo.Theme.OnUpdated(func() {
 		u.update()
+	})
+	path, mod, size := themeFileState()
+	u.reloadOmarchyTheme()
+	u.themeWatchOnce.Do(func() {
+		go u.watchOmarchyTheme(path, mod, size)
 	})
 }
 
@@ -196,8 +205,12 @@ func (u *UI) handleEvent(name string, payload any) {
 					tab.querySelection.Clear()
 					return
 				}
+				if (stream.NodeKey != "" && stream.NodeKey != tab.activeKey) || stream.Gen <= tab.lastStreamGen {
+					return
+				}
 				tab.queryStream = false
 				tab.generation = stream.Gen
+				tab.lastStreamGen = stream.Gen
 				tab.loading = true
 				tab.loadError = ""
 				tab.totalFinal = false
@@ -328,6 +341,20 @@ func (u *UI) setStatus(text string, isErr bool) {
 
 func (u *UI) View(c *ui.Context) {
 	u.drainPending(c)
+	preference := u.svc.ThemePreference()
+	switch preference {
+	case "light":
+		c.SetTheme(ui.LightTheme().WithPreferences(c.Preferences()))
+	case "dark":
+		c.SetTheme(ui.DarkTheme().WithPreferences(c.Preferences()))
+	case "omarchy":
+		u.themeMu.RLock()
+		theme := u.omarchyTheme
+		u.themeMu.RUnlock()
+		if theme != nil {
+			c.SetTheme(theme)
+		}
+	}
 
 	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() {
 		u.newConnectTab()
@@ -467,15 +494,4 @@ func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
 		ui.Text(c, rightText).TextColor(t.TextMuted).Padding(2, 6).Radius(4).Background(t.Background)
 		ui.Text(c, "Ctrl+O New Tab · Ctrl+K Quick Switcher · Ctrl+F Filter · Ctrl+E Export").FontSize(11).TextColor(t.TextMuted)
 	})
-}
-
-func themeSource(theme string) mygo.ThemeSource {
-	switch theme {
-	case "light":
-		return mygo.ThemeLight
-	case "dark":
-		return mygo.ThemeDark
-	default:
-		return mygo.ThemeSystem
-	}
 }

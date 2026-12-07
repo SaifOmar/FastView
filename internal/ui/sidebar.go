@@ -86,12 +86,16 @@ func (u *UI) renderNodeGroup(c *ui.Context, tab *TabState, title string, nodes [
 }
 
 func (u *UI) selectNode(c *ui.Context, tab *TabState, node core.WireNode) {
-	if err := u.svc.SelectTable(tab.sessionID, node.Schema, node.Name); err != nil {
-		tab.loadError = err.Error()
-		u.setStatus(err.Error(), true)
-		return
-	}
+	tab.generation = -1
 	tab.activeKey = node.Key
+	tab.rows = make(map[int][]*string)
+	tab.totalRows = 0
+	tab.totalFinal = false
+	tab.requested = make(map[int]bool)
+	tab.structureKey = ""
+	tab.structure = core.TableStructure{}
+	tab.structureError = ""
+	tab.schemaLoading = false
 	tab.activeNode = node
 	tab.totalRows = min(max(int(node.EstRows), db.PageSize), core.MaxPages*db.PageSize)
 	tab.totalFinal = false
@@ -105,11 +109,18 @@ func (u *UI) selectNode(c *ui.Context, tab *TabState, node core.WireNode) {
 	tab.lastSortSet = false
 	tab.TableState.Sort = nil
 	tab.TableState.Columns = tab.layouts[node.Key]
+	tab.TableState.ScrollTo(0, ui.Start)
 	tab.selected = -1
 	tab.selection.Clear()
 	tab.edit = editState{}
 	tab.insert = insertState{}
 	tab.deleteConfirm = deleteState{}
 	tab.viewer = cellViewerState{}
+	if err := u.svc.SelectTable(tab.sessionID, node.Schema, node.Name); err != nil {
+		tab.loading = false
+		tab.loadError = err.Error()
+		u.setStatus(err.Error(), true)
+		return
+	}
 	u.loadStructure(c, tab)
 }

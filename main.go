@@ -2,6 +2,8 @@ package main
 
 import (
 	"log"
+	"os"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -12,6 +14,9 @@ import (
 var version = "0.1.0"
 
 func main() {
+	if runtime.GOOS == "linux" && os.Getenv("GTK_USE_PORTAL") == "" {
+		_ = os.Setenv("GTK_USE_PORTAL", "1")
+	}
 	svc := NewApp()
 	shell := appui.New(svc)
 	mygo.App.WhenReady(func() {

@@ -74,6 +74,19 @@ func TestQuickSwitcherModeAndThemeCommands(t *testing.T) {
 	if !tester.HasText("Theme: Light") {
 		t.Fatal("theme commands are missing from the palette")
 	}
+	for _, theme := range []struct{ command, preference string }{
+		{"Theme: Omarchy", "omarchy"},
+		{"Theme: System", "system"},
+		{"Theme: Light", "light"},
+		{"Theme: Dark", "dark"},
+	} {
+		tester.Type(theme.command)
+		tester.Key(0, uitest.KeyEnter)
+		if svc.theme != theme.preference {
+			t.Fatalf("palette theme = %q, want %q", svc.theme, theme.preference)
+		}
+		tester.Key(uitest.Cmd, uitest.KeyK)
+	}
 }
 
 func TestQuickSwitcherShowsSavedCategory(t *testing.T) {

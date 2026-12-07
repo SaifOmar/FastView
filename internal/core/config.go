@@ -7,6 +7,41 @@ import (
 	"sync"
 )
 
+func OmarchyThemePath() string {
+	for _, dir := range []string{stateDir(), configBaseDir()} {
+		if dir == "" {
+			continue
+		}
+		path := filepath.Join(dir, "omarchy", "current", "theme", "colors.toml")
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path
+		}
+	}
+	return ""
+}
+
+func stateDir() string {
+	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "state")
+}
+
+func configBaseDir() string {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config")
+}
+
 // WindowState is the geometry remembered between launches. X/Y are only
 // meaningful once the window has actually been mapped, which is why they are
 // filled in from the frontend's first report rather than assumed at startup.
@@ -36,6 +71,9 @@ type Config struct {
 // LoadConfig reads the config; a missing file yields defaults, not an error.
 func LoadConfig() Config {
 	var c Config
+	if OmarchyThemePath() != "" {
+		c.Theme = "omarchy"
+	}
 	dir, err := configDir()
 	if err != nil {
 		return c
@@ -45,7 +83,13 @@ func LoadConfig() Config {
 		return c
 	}
 	if err := json.Unmarshal(data, &c); err != nil {
+		if OmarchyThemePath() != "" {
+			return Config{Theme: "omarchy"}
+		}
 		return Config{}
+	}
+	if c.Theme == "" && OmarchyThemePath() != "" {
+		c.Theme = "omarchy"
 	}
 	return c
 }

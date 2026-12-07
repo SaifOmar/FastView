@@ -58,6 +58,7 @@ type WireCatalog struct {
 // it is empty otherwise.
 type WireStream struct {
 	Session string `json:"session"`
+	NodeKey string `json:"nodeKey,omitempty"`
 	Gen     int    `json:"gen"`
 	Reason  string `json:"reason"`
 	Select  string `json:"select"`

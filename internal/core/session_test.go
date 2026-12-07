@@ -222,7 +222,7 @@ func TestOpenEmitsCatalogThenStreamAndPages(t *testing.T) {
 		t.Fatalf("SelectNode: %v", err)
 	}
 	stream := rec.waitFor(t, EventStream, nil).(WireStream)
-	if stream.Reason != ReasonSelect || stream.Gen == 0 {
+	if stream.Reason != ReasonSelect || stream.Gen == 0 || stream.NodeKey != "things" {
 		t.Errorf("stream = %+v, want a select on a fresh generation", stream)
 	}
 

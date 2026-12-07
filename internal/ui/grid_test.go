@@ -47,6 +47,51 @@ func TestSidebarSelectsTableAndRequestsFirstPage(t *testing.T) {
 	}
 }
 
+func TestSwitchingTablesIgnoresLatePageFromPreviousTable(t *testing.T) {
+	svc := &testService{}
+	svc.startupArg = "/tmp/test.db"
+	svc.openSQLite = func(string) (core.OpenResult, error) {
+		return core.OpenResult{ID: "s1", Kind: "sqlite", Label: "test.db", Catalog: []core.WireNode{
+			{Kind: "table", Name: "table_a", Key: "a", EstRows: 1, Columns: []core.WireColumn{{Name: "value"}}},
+			{Kind: "table", Name: "table_b", Key: "b", EstRows: 1, Columns: []core.WireColumn{{Name: "value"}}},
+		}}, nil
+	}
+	svc.selectTable = func(id, schema, name string) error {
+		gen, key := 1, "a"
+		if name == "table_b" {
+			gen, key = 2, "b"
+		}
+		svc.onEvent(core.EventStream, core.WireStream{Session: id, NodeKey: key, Gen: gen, Replace: true})
+		return nil
+	}
+	u := New(svc)
+	tester := uitest.NewTester(u.View, 1000, 700)
+	if err := tester.Click("table_a"); err != nil {
+		t.Fatal(err)
+	}
+	u.handleEvent(core.EventPage, core.WirePage{Session: "s1", Gen: 1, Rows: [][]*string{{strptr("from A")}}, Final: true})
+	tester.Frame()
+	if !tester.HasText("from A") {
+		t.Fatal("table A page did not load")
+	}
+	if err := tester.Click("table_b"); err != nil {
+		t.Fatal(err)
+	}
+	if u.activeTab().generation != 2 {
+		t.Fatalf("new table generation = %d, want 2", u.activeTab().generation)
+	}
+	u.handleEvent(core.EventStream, core.WireStream{Session: "s1", NodeKey: "a", Gen: 1, Replace: true})
+	tester.Frame()
+	if u.activeTab().generation != 2 {
+		t.Fatalf("late table A stream reset table B generation to %d", u.activeTab().generation)
+	}
+	u.handleEvent(core.EventPage, core.WirePage{Session: "s1", Gen: 1, Rows: [][]*string{{strptr("late from A")}}, Final: true})
+	tester.Frame()
+	if _, ok := u.activeTab().rows[0]; ok || tester.HasText("late from A") {
+		t.Fatalf("late table A page populated table B: rows=%v texts=%v", u.activeTab().rows, tester.Texts())
+	}
+}
+
 func TestVirtualGridRendersPagedRows(t *testing.T) {
 	u, tester := connectedTester(t, &testService{})
 	if err := tester.Click("users"); err != nil {
