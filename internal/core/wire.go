@@ -82,6 +82,11 @@ type WriteResult struct {
 	Verified bool      `json:"verified"`
 }
 
+type RowRef struct {
+	Col string  `json:"col"`
+	Val *string `json:"val"`
+}
+
 // WireError is a stream failure for the grid's error panel.
 type WireError struct {
 	Session string `json:"session"`

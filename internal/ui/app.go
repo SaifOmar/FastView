@@ -27,6 +27,9 @@ type Service interface {
 	SetSort(sessionID, column string, desc bool) error
 	SetFilter(sessionID, where string) error
 	Refresh(sessionID string) error
+	UpdateCell(sessionID, pkCol string, pkVal *string, col string, val *string) (*core.WriteResult, error)
+	InsertRow(sessionID string, cols []string, vals []*string) error
+	DeleteRows(sessionID string, refs []core.RowRef) (int, error)
 }
 
 type UI struct {
@@ -175,8 +178,10 @@ func (u *UI) handleEvent(name string, payload any) {
 				tab.loadError = ""
 				tab.totalFinal = false
 				tab.requested = map[int]bool{0: true}
+				tab.edit = editState{}
 				if stream.Replace {
 					tab.rows = make(map[int][]*string)
+					tab.totalRows = 0
 				}
 			}
 		})
@@ -194,8 +199,14 @@ func (u *UI) handleEvent(name string, payload any) {
 				if page.Final {
 					tab.totalRows = page.Offset + len(page.Rows)
 					tab.totalFinal = true
-				}
-				if page.Loaded > tab.totalRows {
+					if page.Replace {
+						for k := range tab.rows {
+							if k >= tab.totalRows {
+								delete(tab.rows, k)
+							}
+						}
+					}
+				} else if page.Loaded > tab.totalRows {
 					tab.totalRows = page.Loaded
 				}
 				delete(tab.requested, page.Offset)
@@ -307,7 +318,18 @@ func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
 				return
 			}
 			u.renderFilter(c, tab)
-			u.renderGrid(c, tab)
+			if tab.inspectorOpen {
+				ui.Split(c, &tab.inspectorWidth, func() {
+					u.renderGrid(c, tab)
+				}, func() {
+					u.renderInspector(c, tab)
+				}).SplitSecond().SplitLimits(ui.SplitLimits{FirstMin: 240, SecondMin: 220, SecondMax: 520}).Fill()
+			} else {
+				u.renderGrid(c, tab)
+			}
+			u.renderInsertModal(c, tab)
+			u.renderDeleteDialog(c, tab)
+			u.renderCellViewer(c, tab)
 		})
 	}).Fill()
 }

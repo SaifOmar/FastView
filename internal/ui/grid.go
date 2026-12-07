@@ -1,10 +1,6 @@
 package ui
 
 import (
-	"encoding/base64"
-	"fmt"
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 
 	"fastview/internal/core"
@@ -35,25 +31,43 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 	if total == 0 && tab.loading {
 		total = db.PageSize
 	}
+	justStartedEdit := false
 	table := ui.Table(c, &tab.TableState, columns, total, func(row, col int) {
-		if rowData, ok := tab.rows[row]; ok && col < len(rowData) {
-			if rowData[col] == nil {
-				ui.Text(c, "NULL").Italic().TextColor(t.TextMuted).SingleLine()
-				return
-			}
-			value := *rowData[col]
-			if col < len(node.Columns) && node.Columns[col].Encoding == core.EncBase64 {
-				if decoded, err := base64.StdEncoding.DecodeString(value); err == nil {
-					value = fmt.Sprintf("<BLOB %d bytes>", len(decoded))
-				} else {
-					value = "<BLOB>"
-				}
-			}
-			value = strings.ReplaceAll(strings.ReplaceAll(value, "\n", " "), "\r", " ")
-			ui.Text(c, value).SingleLine().Ellipsis("…")
+		if tab.edit.active && tab.edit.row == row && tab.edit.col == col && col < len(node.Columns) {
+			u.renderInlineEditor(c, tab, node.Columns[col])
 			return
 		}
-		ui.Text(c, "Loading…").SingleLine().TextColor(t.TextMuted)
+		cell := ui.Box(c).FillWidth().Children(func() {
+			if rowData, ok := tab.rows[row]; ok && col < len(rowData) {
+				if rowData[col] == nil {
+					nullColor := t.TextMuted
+					if tab.TableState.CellSelected(row, col) && tab.TableState.Emphasized(c) {
+						nullColor = t.AccentText
+					}
+					ui.Text(c, "NULL").Italic().TextColor(nullColor).SingleLine()
+					return
+				}
+				value := formatGridCell(rowData[col], colMeta(node, col))
+				ui.Text(c, value).SingleLine().Ellipsis("…")
+				return
+			}
+			ui.Text(c, "Loading…").SingleLine().TextColor(t.TextMuted)
+		}).ContextMenu(func(m *ui.Menu) {
+			u.buildCellContextMenu(c, m, tab, row, col)
+		})
+		if cell.RowDoubleClicked() {
+			if _, ok := tab.rows[row]; ok {
+				if canEditCell(node, col) {
+					u.startInlineEdit(tab, row, col)
+					justStartedEdit = true
+					c.Invalidate()
+				} else {
+					u.openCellViewer(tab, row, col)
+					justStartedEdit = true
+					c.Invalidate()
+				}
+			}
+		}
 	}).Fill()
 	if table.Changed() {
 		tab.layouts[node.Key] = tab.TableState.Columns
@@ -70,7 +84,34 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 				tab.rows = make(map[int][]*string)
 				tab.requested = map[int]bool{0: true}
 				tab.loading = true
+				tab.edit = editState{}
 			}
+		}
+	}
+	if tab.edit.active && !justStartedEdit && (tab.selected != tab.edit.row || focusedColIndex(tab) != tab.edit.col) {
+		tab.edit = editState{}
+	}
+	if !c.FocusTakesText() && !tab.edit.active && !tab.hasModalOpen() {
+		if table.Shortcut(0, ui.KeyF2) {
+			if tab.selected >= 0 {
+				u.tryStartInlineEdit(c, tab, tab.selected, focusedColIndex(tab))
+			}
+		}
+		if table.Shortcut(0, ui.KeyDelete) {
+			if rows := selectedRowIndices(tab); node.Writable && node.PKCol != "" && len(rows) > 0 {
+				u.openDeleteConfirm(tab, rows)
+				c.Invalidate()
+			}
+		}
+		if table.Shortcut(ui.Shift|ui.Cmd, ui.KeyC) {
+			u.copySelectedRowsTSV(c, tab)
+		}
+		if table.Shortcut(ui.Cmd, ui.KeyC) {
+			u.copyFocusedCell(c, tab)
+		}
+		if !justStartedEdit && table.Submitted() && tab.selected >= 0 {
+			tab.inspectorOpen = !tab.inspectorOpen
+			c.Invalidate()
 		}
 	}
 	first, last := tab.TableState.Visible()

@@ -23,6 +23,12 @@ type TabState struct {
 	activeNode      core.WireNode
 	layouts         map[string]ui.TableLayout
 	sidebarWidth    float32
+	inspectorWidth  float32
+	inspectorOpen   bool
+	edit            editState
+	insert          insertState
+	deleteConfirm   deleteState
+	viewer          cellViewerState
 	rows            map[int][]*string
 	requested       map[int]bool
 	totalRows       int
@@ -51,9 +57,10 @@ func (u *UI) createTab() *TabState {
 		id:           fmt.Sprintf("tab-%d", u.tabSeq),
 		title:        "New tab",
 		selected:     -1,
-		layouts:      make(map[string]ui.TableLayout),
-		sidebarWidth: 240,
-		rows:         make(map[int][]*string),
+		layouts:        make(map[string]ui.TableLayout),
+		sidebarWidth:   240,
+		inspectorWidth: 320,
+		rows:           make(map[int][]*string),
 		requested:    make(map[int]bool),
 		connect: connectForm{
 			pgPort:    "5432",
@@ -123,6 +130,11 @@ func (u *UI) applyOpenResult(tab *TabState, res core.OpenResult) {
 	tab.totalRows = 0
 	tab.loading = false
 	tab.loadError = ""
+	tab.edit = editState{}
+	tab.insert = insertState{}
+	tab.deleteConfirm = deleteState{}
+	tab.viewer = cellViewerState{}
+	tab.inspectorOpen = false
 	tab.TableState = ui.ListState{Selected: &tab.selected, Selection: &tab.selection, CellSelect: true}
 	if res.ReadOnlyWarning != "" {
 		u.setStatus(res.ReadOnlyWarning, true)

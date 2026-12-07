@@ -46,10 +46,7 @@ type App struct {
 }
 
 // RowRef addresses one row by its primary key, for a delete.
-type RowRef struct {
-	Col string  `json:"col"`
-	Val *string `json:"val"`
-}
+type RowRef = core.RowRef
 
 // NewApp builds the service with its stores loaded.
 func NewApp() *App {

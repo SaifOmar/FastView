@@ -78,4 +78,10 @@ func (u *UI) selectNode(tab *TabState, node core.WireNode) {
 	tab.lastSortSet = false
 	tab.TableState.Sort = nil
 	tab.TableState.Columns = tab.layouts[node.Key]
+	tab.selected = -1
+	tab.selection.Clear()
+	tab.edit = editState{}
+	tab.insert = insertState{}
+	tab.deleteConfirm = deleteState{}
+	tab.viewer = cellViewerState{}
 }

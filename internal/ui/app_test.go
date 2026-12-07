@@ -23,6 +23,9 @@ type testService struct {
 	setSort     func(string, string, bool) error
 	setFilter   func(string, string) error
 	refresh     func(string) error
+	updateCell  func(string, string, *string, string, *string) (*core.WriteResult, error)
+	insertRow   func(string, []string, []*string) error
+	deleteRows  func(string, []core.RowRef) (int, error)
 	onEvent     func(string, any)
 }
 
@@ -91,6 +94,24 @@ func (s *testService) Refresh(id string) error {
 		return s.refresh(id)
 	}
 	return nil
+}
+func (s *testService) UpdateCell(id, pkCol string, pkVal *string, col string, val *string) (*core.WriteResult, error) {
+	if s.updateCell != nil {
+		return s.updateCell(id, pkCol, pkVal, col, val)
+	}
+	return &core.WriteResult{}, nil
+}
+func (s *testService) InsertRow(id string, cols []string, vals []*string) error {
+	if s.insertRow != nil {
+		return s.insertRow(id, cols, vals)
+	}
+	return nil
+}
+func (s *testService) DeleteRows(id string, refs []core.RowRef) (int, error) {
+	if s.deleteRows != nil {
+		return s.deleteRows(id, refs)
+	}
+	return len(refs), nil
 }
 
 func TestRootViewRenders(t *testing.T) {
