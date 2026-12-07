@@ -16,6 +16,29 @@ type TabState struct {
 	readOnlyWarning string
 	catalog         []core.WireNode
 	connect         connectForm
+	selected        int
+	selection       ui.Selection[int]
+	TableState      ui.ListState
+	activeKey       string
+	activeNode      core.WireNode
+	layouts         map[string]ui.TableLayout
+	sidebarWidth    float32
+	rows            map[int][]*string
+	requested       map[int]bool
+	totalRows       int
+	totalFinal      bool
+	generation      int
+	loading         bool
+	loadError       string
+	filterText      string
+	filter          string
+	filterError     string
+	statusText      string
+	statusIsErr     bool
+	filterHandle    ui.Handle
+	lastSort        ui.SortOrder
+	lastSortSet     bool
+	sort            ui.SortOrder
 }
 
 func (t *TabState) connected() bool {
@@ -24,14 +47,21 @@ func (t *TabState) connected() bool {
 
 func (u *UI) createTab() *TabState {
 	u.tabSeq++
-	return &TabState{
-		id:    fmt.Sprintf("tab-%d", u.tabSeq),
-		title: "New tab",
+	t := &TabState{
+		id:           fmt.Sprintf("tab-%d", u.tabSeq),
+		title:        "New tab",
+		selected:     -1,
+		layouts:      make(map[string]ui.TableLayout),
+		sidebarWidth: 240,
+		rows:         make(map[int][]*string),
+		requested:    make(map[int]bool),
 		connect: connectForm{
 			pgPort:    "5432",
 			pgSSLMode: "prefer",
 		},
 	}
+	t.TableState = ui.ListState{Selected: &t.selected, Selection: &t.selection, CellSelect: true}
+	return t
 }
 
 func (u *UI) newConnectTab() *TabState {
@@ -88,6 +118,12 @@ func (u *UI) applyOpenResult(tab *TabState, res core.OpenResult) {
 	if res.Catalog != nil {
 		tab.catalog = res.Catalog
 	}
+	tab.rows = make(map[int][]*string)
+	tab.requested = make(map[int]bool)
+	tab.totalRows = 0
+	tab.loading = false
+	tab.loadError = ""
+	tab.TableState = ui.ListState{Selected: &tab.selected, Selection: &tab.selection, CellSelect: true}
 	if res.ReadOnlyWarning != "" {
 		u.setStatus(res.ReadOnlyWarning, true)
 	} else {

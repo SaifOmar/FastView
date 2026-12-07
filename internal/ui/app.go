@@ -22,6 +22,11 @@ type Service interface {
 	TestPostgres(core.PostgresParams) error
 	OpenPostgres(core.PostgresParams) (core.OpenResult, error)
 	CloseSession(sessionID string) error
+	SelectTable(sessionID, schema, name string) error
+	RequestPage(sessionID string, offset int) error
+	SetSort(sessionID, column string, desc bool) error
+	SetFilter(sessionID, where string) error
+	Refresh(sessionID string) error
 }
 
 type UI struct {
@@ -158,6 +163,66 @@ func (u *UI) handleEvent(name string, payload any) {
 				}
 			}
 		})
+	case core.EventStream:
+		stream, ok := payload.(core.WireStream)
+		if !ok {
+			return
+		}
+		u.queueUI(func() {
+			if tab := u.tabBySession(stream.Session); tab != nil {
+				tab.generation = stream.Gen
+				tab.loading = true
+				tab.loadError = ""
+				tab.totalFinal = false
+				tab.requested = map[int]bool{0: true}
+				if stream.Replace {
+					tab.rows = make(map[int][]*string)
+				}
+			}
+		})
+	case core.EventPage:
+		page, ok := payload.(core.WirePage)
+		if !ok {
+			return
+		}
+		u.queueUI(func() {
+			if tab := u.tabBySession(page.Session); tab != nil && page.Gen == tab.generation {
+				for i, row := range page.Rows {
+					tab.rows[page.Offset+i] = row
+				}
+				tab.loading = false
+				if page.Final {
+					tab.totalRows = page.Offset + len(page.Rows)
+					tab.totalFinal = true
+				}
+				if page.Loaded > tab.totalRows {
+					tab.totalRows = page.Loaded
+				}
+				delete(tab.requested, page.Offset)
+			}
+		})
+	case core.EventLoading:
+		loading, ok := payload.(core.WireLoading)
+		if !ok {
+			return
+		}
+		u.queueUI(func() {
+			if tab := u.tabBySession(loading.Session); tab != nil {
+				tab.loading = loading.Loading
+			}
+		})
+	case core.EventError:
+		event, ok := payload.(core.WireError)
+		if !ok {
+			return
+		}
+		u.queueUI(func() {
+			if tab := u.tabBySession(event.Session); tab != nil && event.Gen == tab.generation {
+				tab.loading = false
+				tab.loadError = event.Text
+				tab.requested = make(map[int]bool)
+			}
+		})
 	case core.EventStatus:
 		ws, ok := payload.(core.WireStatus)
 		if !ok {
@@ -166,6 +231,12 @@ func (u *UI) handleEvent(name string, payload any) {
 		u.queueUI(func() {
 			if ws.Text == "" {
 				return
+			}
+			if ws.Session != "" {
+				if tab := u.tabBySession(ws.Session); tab != nil {
+					tab.statusText = ws.Text
+					tab.statusIsErr = ws.IsError
+				}
 			}
 			u.setStatus(ws.Text, ws.IsError)
 			if ws.IsError {
@@ -224,26 +295,21 @@ func (u *UI) View(c *ui.Context) {
 }
 
 func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
-	t := c.Theme()
-	tables := 0
-	for _, n := range tab.catalog {
-		if n.Kind == "table" {
-			tables++
-		}
+	if node, ok := activeNode(tab.catalog, tab.activeKey); ok {
+		tab.activeNode = node
 	}
-	tableText := fmt.Sprintf("%d tables", tables)
-	if tables == 1 {
-		tableText = "1 table"
-	}
-
-	ui.Column(c).Fill().Center().Gap(8).Padding(24).Children(func() {
-		ui.Text(c, tab.title).FontSize(22).Bold()
-		ui.Textf(c, "%s · %s", tab.driver, tableText).TextColor(t.TextMuted)
-		ui.Text(c, "Connected").TextColor(t.Success)
-		if tab.readOnlyWarning != "" {
-			ui.Text(c, tab.readOnlyWarning).TextColor(t.Warning)
-		}
-	})
+	ui.Split(c, &tab.sidebarWidth, func() {
+		u.renderSidebar(c, tab)
+	}, func() {
+		ui.Column(c).Fill().Children(func() {
+			if tab.activeKey == "" {
+				ui.Text(c, "Select a table or view").Padding(20).TextColor(c.Theme().TextMuted)
+				return
+			}
+			u.renderFilter(c, tab)
+			u.renderGrid(c, tab)
+		})
+	}).Fill()
 }
 
 func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
@@ -252,6 +318,11 @@ func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
 	if u.statusText != "" {
 		leftText = u.statusText
 		if u.statusIsErr {
+			leftColor = t.Danger
+		}
+	} else if tab != nil && tab.statusText != "" {
+		leftText = tab.statusText
+		if tab.statusIsErr {
 			leftColor = t.Danger
 		}
 	} else if tab != nil && tab.readOnlyWarning != "" {

@@ -111,10 +111,10 @@ func TestBrowseThroughTheBindings(t *testing.T) {
 	}
 
 	pages = pages[:0]
-	if err := a.SetSort(opened.ID, "id", 1); err != nil {
+	if err := a.SetSort(opened.ID, "id", false); err != nil {
 		t.Errorf("sorting by a real column was refused: %v", err)
 	}
-	if err := a.SetSort(opened.ID, "NoSuchColumn", 1); err == nil {
+	if err := a.SetSort(opened.ID, "NoSuchColumn", false); err == nil {
 		t.Error("sorting by a column the catalog does not have should fail")
 	}
 

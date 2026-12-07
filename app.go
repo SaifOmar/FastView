@@ -303,13 +303,26 @@ func (a *App) SelectNode(id, key string) error {
 	return s.SelectNode(key)
 }
 
+// SelectTable makes a catalog entry the active table by its schema and name.
+func (a *App) SelectTable(id, schema, name string) error {
+	key := name
+	if schema != "" {
+		key = schema + "." + name
+	}
+	return a.SelectNode(id, key)
+}
+
 // SetSort re-issues the stream under a new sort order.
-func (a *App) SetSort(id, col string, dir int) error {
+func (a *App) SetSort(id, col string, desc bool) error {
 	s, err := a.session(id)
 	if err != nil {
 		return err
 	}
-	return s.SetSort(col, db.SortDir(dir))
+	dir := db.SortAsc
+	if desc {
+		dir = db.SortDesc
+	}
+	return s.SetSort(col, dir)
 }
 
 // SetFilter re-issues the stream under a raw WHERE fragment.
@@ -322,10 +335,13 @@ func (a *App) SetFilter(id, fragment string) error {
 }
 
 // Refresh reloads the active stream, keeping sort and filter.
-func (a *App) Refresh(id string) {
-	if s, err := a.session(id); err == nil {
-		s.Refresh()
+func (a *App) Refresh(id string) error {
+	s, err := a.session(id)
+	if err != nil {
+		return err
 	}
+	s.Refresh()
+	return nil
 }
 
 func (a *App) EnsurePages(id string, gen int, pages []int) error {
@@ -334,6 +350,19 @@ func (a *App) EnsurePages(id string, gen int, pages []int) error {
 		return err
 	}
 	s.EnsurePages(gen, pages)
+	return nil
+}
+
+// RequestPage loads the page that holds a row offset.
+func (a *App) RequestPage(id string, offset int) error {
+	s, err := a.session(id)
+	if err != nil {
+		return err
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	s.EnsurePages(s.Gen(), []int{offset / db.PageSize})
 	return nil
 }
 

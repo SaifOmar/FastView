@@ -96,6 +96,11 @@ type WireStatus struct {
 	IsError bool   `json:"isError"`
 }
 
+type WireLoading struct {
+	Session string `json:"session"`
+	Loading bool   `json:"loading"`
+}
+
 // WireColumns is the result set's shape, sent once for a query.
 type WireColumns struct {
 	Session string       `json:"session"`

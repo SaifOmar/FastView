@@ -33,6 +33,7 @@ const (
 	EventError   = "session:error"
 	EventStatus  = "session:status"
 	EventColumns = "session:columns"
+	EventLoading = "session:loading"
 )
 
 // Why a stream restarted. The frontend uses it only to decide whether to keep
@@ -303,6 +304,7 @@ func (s *Session) checkSortColLocked(col string) error {
 
 // restart announces a fresh stream and starts fetching it.
 func (s *Session) restart(gen int, reason string, replace bool, initial []int) {
+	s.emit(EventLoading, WireLoading{Session: s.id, Loading: true})
 	s.emit(EventStream, WireStream{Session: s.id, Gen: gen, Reason: reason, Replace: replace})
 	s.loadPages(gen, initial, true, false)
 }
@@ -896,6 +898,7 @@ func (s *Session) RunQuery(stmt string) error {
 	ctx, done := s.queryScopeLocked()
 	s.mu.Unlock()
 
+	s.emit(EventLoading, WireLoading{Session: s.id, Loading: true})
 	go func() {
 		defer done()
 		t0 := time.Now()

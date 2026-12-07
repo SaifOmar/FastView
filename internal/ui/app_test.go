@@ -18,15 +18,20 @@ type testService struct {
 	testPG      func(core.PostgresParams) error
 	openPG      func(core.PostgresParams) (core.OpenResult, error)
 	closeSess   func(string) error
+	selectTable func(string, string, string) error
+	requestPage func(string, int) error
+	setSort     func(string, string, bool) error
+	setFilter   func(string, string) error
+	refresh     func(string) error
 	onEvent     func(string, any)
 }
 
-func (s *testService) SetWindow(*mygo.Window)               {}
-func (s *testService) SetOnEvent(fn func(string, any))      { s.onEvent = fn }
-func (s *testService) ThemePreference() string              { return s.theme }
-func (s *testService) SetThemePreference(theme string)      { s.theme = theme }
-func (s *testService) StartupArg() string                   { return s.startupArg }
-func (s *testService) Recents() []core.RecentEntry          { return s.recents }
+func (s *testService) SetWindow(*mygo.Window)          {}
+func (s *testService) SetOnEvent(fn func(string, any)) { s.onEvent = fn }
+func (s *testService) ThemePreference() string         { return s.theme }
+func (s *testService) SetThemePreference(theme string) { s.theme = theme }
+func (s *testService) StartupArg() string              { return s.startupArg }
+func (s *testService) Recents() []core.RecentEntry     { return s.recents }
 func (s *testService) OpenFileDialog() (string, error) {
 	if s.openDialog != nil {
 		return s.openDialog()
@@ -54,6 +59,36 @@ func (s *testService) OpenPostgres(p core.PostgresParams) (core.OpenResult, erro
 func (s *testService) CloseSession(id string) error {
 	if s.closeSess != nil {
 		return s.closeSess(id)
+	}
+	return nil
+}
+func (s *testService) SelectTable(id, schema, name string) error {
+	if s.selectTable != nil {
+		return s.selectTable(id, schema, name)
+	}
+	return nil
+}
+func (s *testService) RequestPage(id string, offset int) error {
+	if s.requestPage != nil {
+		return s.requestPage(id, offset)
+	}
+	return nil
+}
+func (s *testService) SetSort(id, column string, desc bool) error {
+	if s.setSort != nil {
+		return s.setSort(id, column, desc)
+	}
+	return nil
+}
+func (s *testService) SetFilter(id, where string) error {
+	if s.setFilter != nil {
+		return s.setFilter(id, where)
+	}
+	return nil
+}
+func (s *testService) Refresh(id string) error {
+	if s.refresh != nil {
+		return s.refresh(id)
 	}
 	return nil
 }
