@@ -84,9 +84,6 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 		tab.lastSortSet = true
 	}
 	total := tab.totalRows
-	if total == 0 && tab.loading {
-		total = db.PageSize
-	}
 	justStartedEdit := false
 	table := ui.Table(c.Key("grid-"+node.Key), &tab.TableState, columns, total, func(row, visibleCol int) {
 		if visibleCol < 0 || visibleCol >= len(realColumns) {

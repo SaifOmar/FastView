@@ -19,6 +19,8 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 	first, last := tab.TableState.Visible()
 	if tab.totalRows > 0 {
 		pageInfo = fmt.Sprintf("%d–%d of %d", min(first+1, tab.totalRows), min(last, tab.totalRows), tab.totalRows)
+	} else if tab.loading {
+		pageInfo = "Loading…"
 	}
 	focusedCol := focusedColIndex(tab)
 	_, rowLoaded := tab.rows[tab.selected]
@@ -114,9 +116,6 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 	})
 	if tab.mode != 2 && tab.filterError != "" {
 		ui.Text(c, tab.filterError).FontSize(12).TextColor(t.Danger).Padding(4, 8)
-	}
-	if tab.mode != 2 && tab.loading {
-		ui.Text(c, "Loading rows…").FontSize(11).TextColor(t.TextMuted).Padding(2, 8)
 	}
 	if tab.mode != 2 && tab.loadError != "" {
 		ui.Text(c, tab.loadError).FontSize(12).TextColor(t.Danger).Padding(4, 8)

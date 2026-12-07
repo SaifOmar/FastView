@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"fastview/internal/core"
-	"fastview/internal/db"
 )
 
 func (u *UI) renderSidebar(c *ui.Context, tab *TabState) {
@@ -97,9 +96,6 @@ func (u *UI) selectNode(c *ui.Context, tab *TabState, node core.WireNode) {
 	tab.structureError = ""
 	tab.schemaLoading = false
 	tab.activeNode = node
-	tab.totalRows = min(max(int(node.EstRows), db.PageSize), core.MaxPages*db.PageSize)
-	tab.totalFinal = false
-	tab.rows = make(map[int][]*string)
 	tab.requested = map[int]bool{0: true}
 	tab.loading = true
 	tab.loadError = ""

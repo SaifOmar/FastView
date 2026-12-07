@@ -136,6 +136,7 @@ func TestGridContextMenuCopiesRowsAsJSONAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.activeTab().rows[0] = []*string{strptr("1"), strptr("O'Reilly")}
+	u.activeTab().totalRows = 1
 	tester.Frame()
 	if err := tester.RightClick("O'Reilly"); err != nil {
 		t.Fatal(err)
