@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	uitest "github.com/egoist/mygo/ui"
@@ -59,6 +61,15 @@ func TestQuickSwitcherOpensFiltersAndSelectsTable(t *testing.T) {
 }
 
 func TestQuickSwitcherModeAndThemeCommands(t *testing.T) {
+	stateDir := t.TempDir()
+	themeDir := filepath.Join(stateDir, "omarchy", "current", "theme")
+	if err := os.MkdirAll(themeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(themeDir, "colors.toml"), []byte("mode = \"dark\"\nbackground = \"#062329\"\nforeground = \"#d1b897\"\naccent = \"#d1b897\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", stateDir)
 	svc := &testService{theme: "system"}
 	u := New(svc)
 	tester := uitest.NewTester(u.View, 1000, 700)
