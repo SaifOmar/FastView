@@ -1,57 +1,67 @@
 # FastView
 
-FastView is a pure-Go desktop database viewer for SQLite and Postgres. Its
-native interface is built with [MyGo](https://github.com/egoist/mygo); it does
-not use Node, npm, Wails, or a web view.
+A fast, native desktop database viewer for **SQLite**, **PostgreSQL**, and **MySQL / MariaDB** written in pure Go with [MyGo](https://github.com/egoist/mygo).
+
+No Electron, no WebView, no Node.js, and no CGO (`CGO_ENABLED=0`) — single static binaries for Linux, macOS, and Windows.
 
 ## Features
 
-- Browse tables, views, and indexes in a virtualized grid
-- Sort and filter with a `WHERE` fragment
-- Inspect rows and view complete JSON or binary cell values
-- Edit, insert, and delete SQLite rows with a primary key
-- Run read-only SQL queries
-- Export the current view or selected rows to CSV
-- Open several databases in tabs and remember recent connections
-- Use dark, light, or system themes
+- **Multi-database support**: SQLite, PostgreSQL, and MySQL / MariaDB in one tabbed workspace
+- **Fast virtualized data grid**: Frozen row numbers, full-row striping, resizable/reorderable columns, column hide/show, sorting, and `WHERE` filtering (`Esc` to revert)
+- **Foreign key navigation**: `PK` / `FK` column badges and one-click jump to referenced rows
+- **Table Structure view**: Inspect columns, primary keys, defaults, indexes, foreign keys, and formatted syntax-highlighted DDL with **Copy DDL**
+- **Inline editing & data inspection**: Edit cells inline (`F2` / double-click), insert rows (`Cmd+I`), confirmed delete with backend reconciliation, Row Inspector side panel, and Cell Viewer with pretty JSON & BLOB hex dump
+- **SQL Query Console**: Syntax-highlighted SQL editor, table/column/keyword autocomplete, per-tab query history, **Run Selection** (`Cmd+Enter`), opt-in Read-Write toggle (defaults safely to Read-only), and CSV/JSON result export
+- **Copy & Export**: Streaming CSV export of the current view or selected rows (`Cmd+E`), plus Copy Cell, Copy TSV, Copy as JSON, and Copy as SQL `INSERT`
+- **Quick Switcher (`Cmd+K` / `Cmd+P`)**: Jump directly to tables, views, modes, saved connections, and actions
+- **Saved Connections & URL Paste**: Named saved connections (passwords are never stored), recents, and `postgres://` / `mysql://` / `mariadb://` URL auto-parsing on paste
+- **Theming**: System, Light, and Dark themes — plus live automatic [Omarchy](https://omarchy.org/) theming when running on Omarchy Linux
 
-## Build
+## Installation
 
-Requires Go 1.27.3 or later. The application is built with `CGO_ENABLED=0`.
-Linux runtime dependencies are GTK 3 and libepoxy. Windows can be cross-compiled
-as a pure-Go executable without MinGW or a Windows SDK.
+### Pre-built Binaries
 
-```sh
-make                 # go vet, go test, and build ./bin/fastview
-make build           # build ./bin/fastview
-make build-windows   # cross-compile ./bin/fastview.exe
-make dev             # run from source
-make run             # build and run
-make test
-make vet
-```
+Download the latest release for Linux, macOS, or Windows from [GitHub Releases](https://github.com/SaifOmar/FastView/releases).
 
-The equivalent Taskfile commands are `task build`, `task build-windows`,
-`task dev`, `task test`, and `task vet`.
+### Linux / Omarchy (from source)
 
-## Run
+Requires Go 1.27.3+ (runtime dependencies on Linux: GTK 3 and `libepoxy`).
 
 ```sh
-./bin/fastview
-./bin/fastview path/to/database.db
-./bin/fastview testdata/chinook_demo.db
+./scripts/install.sh
 ```
 
-The connect screen accepts a SQLite path or Postgres connection details. SQLite
-opens read-write; copy important databases before editing. The query console is
-read-only and supports `SELECT`, `WITH`, `VALUES`, and `EXPLAIN` statements.
+This builds `CGO_ENABLED=0` and installs:
+- `~/.local/bin/fastview`
+- `~/.local/share/applications/fastview.desktop`
+- `~/.local/share/icons/hicolor/256x256/apps/fastview.png`
 
-## Test
+### Running from Terminal
 
 ```sh
-go test ./...
-go test -count=1 ./...
+fastview                           # detaches from terminal (like `code`)
+fastview path/to/database.db       # opens a SQLite file directly
+fastview --foreground              # stays attached to the terminal
+fastview --version                 # prints version
 ```
 
-The suite includes a headless end-to-end UI test that opens a temporary SQLite
-database, browses and edits rows, runs a query, and exports CSV.
+## Building & Testing
+
+```sh
+make                 # vet, test, and build ./bin/fastview
+make build           # build Linux binary (CGO_ENABLED=0)
+make build-windows   # cross-compile Windows binary (CGO_ENABLED=0)
+make build-darwin    # cross-compile macOS arm64 binary (CGO_ENABLED=0)
+make install         # build and install binary + desktop entry
+make dev             # run from source in foreground
+make test            # run all unit and headless UI tests
+make vet             # run go vet
+```
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and open [GitHub Issues](https://github.com/SaifOmar/FastView/issues) for planned adapters and enhancements.
+
+## License
+
+FastView is licensed under the [MIT License](LICENSE).

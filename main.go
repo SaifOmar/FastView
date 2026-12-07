@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -11,9 +13,15 @@ import (
 	appui "fastview/internal/ui"
 )
 
-var version = "0.1.0"
+var version = "0.5.0"
 
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "-v" || arg == "--version" {
+			fmt.Printf("fastview v%s\n", strings.TrimPrefix(version, "v"))
+			return
+		}
+	}
 	detachIfNeeded()
 	if runtime.GOOS == "linux" && os.Getenv("GTK_USE_PORTAL") == "" {
 		_ = os.Setenv("GTK_USE_PORTAL", "1")

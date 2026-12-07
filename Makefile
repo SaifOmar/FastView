@@ -1,4 +1,7 @@
-.PHONY: all fmt vet test build build-windows dev run run-windows install clean
+.PHONY: all fmt vet test build build-windows build-darwin dev run run-windows install clean
+
+VERSION ?= 0.5.0
+LDFLAGS := -s -w -X main.version=$(VERSION)
 
 all: vet test build
 
@@ -13,11 +16,15 @@ test:
 
 build:
 	mkdir -p bin
-	CGO_ENABLED=0 go build -o bin/fastview .
+	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/fastview .
 
 build-windows:
 	mkdir -p bin
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o bin/fastview.exe .
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/fastview.exe .
+
+build-darwin:
+	mkdir -p bin
+	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/fastview-darwin-arm64 .
 
 dev:
 	go run . --foreground
@@ -25,10 +32,10 @@ dev:
 run: build
 	./bin/fastview --foreground
 
+run-windows: build-windows
+
 install:
 	./scripts/install.sh
-
-run-windows: build-windows
 
 clean:
 	rm -rf bin
