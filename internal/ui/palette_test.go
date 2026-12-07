@@ -1,0 +1,97 @@
+package ui
+
+import (
+	"testing"
+
+	uitest "github.com/egoist/mygo/ui"
+
+	"fastview/internal/core"
+)
+
+func TestQuickSwitcherOpensFiltersAndSelectsTable(t *testing.T) {
+	var selected string
+	svc := &testService{
+		theme:      "system",
+		startupArg: "/tmp/catalog.db",
+		openSQLite: func(string) (core.OpenResult, error) {
+			return core.OpenResult{
+				ID: "session-1", Kind: "sqlite", Label: "catalog.db",
+				Catalog: []core.WireNode{
+					{Kind: "table", Name: "users", Key: "users"},
+					{Kind: "view", Name: "user_summary", Key: "user_summary"},
+					{Kind: "table", Name: "orders", Key: "orders"},
+				},
+			}, nil
+		},
+		selectTable: func(sessionID, schema, name string) error {
+			selected = sessionID + ":" + schema + ":" + name
+			return nil
+		},
+	}
+	u := New(svc)
+	tester := uitest.NewTester(u.View, 1400, 1400)
+
+	tester.Key(uitest.Cmd, uitest.KeyK)
+	if !u.palette.Open || !tester.HasText("Mode: Data") || !tester.HasText("user_summary") {
+		t.Fatalf("Cmd+K did not open the palette: open=%v texts=%v", u.palette.Open, tester.Texts())
+	}
+	tester.Type("users")
+	tester.Key(0, uitest.KeyEnter)
+	if selected != "session-1::users" || u.activeTab().activeKey != "users" || u.activeTab().mode != 0 {
+		t.Fatalf("filtered table was not selected in Data mode: selected=%q active=%q mode=%d", selected, u.activeTab().activeKey, u.activeTab().mode)
+	}
+}
+
+func TestQuickSwitcherModeAndThemeCommands(t *testing.T) {
+	svc := &testService{theme: "system"}
+	u := New(svc)
+	tester := uitest.NewTester(u.View, 1000, 700)
+
+	tester.Key(uitest.Cmd, uitest.KeyK)
+	tester.Type("Mode: Query")
+	tester.Key(0, uitest.KeyEnter)
+	if u.activeTab().mode != 1 {
+		t.Fatalf("Mode: Query set mode %d, want 1", u.activeTab().mode)
+	}
+
+	tester.Key(uitest.Cmd, uitest.KeyK)
+	if !tester.HasText("Theme: Light") {
+		t.Fatal("theme commands are missing from the palette")
+	}
+}
+
+func TestConnectScreenSavesAndDeletesNamedConnection(t *testing.T) {
+	svc := &testService{theme: "system"}
+	svc.saveConnection = func(connection core.SavedConnection) ([]core.SavedConnection, error) {
+		connection.ID = "saved-1"
+		svc.savedConnections = []core.SavedConnection{connection}
+		return svc.savedConnections, nil
+	}
+	svc.deleteConnection = func(id string) ([]core.SavedConnection, error) {
+		if id != "saved-1" {
+			t.Fatalf("deleted id = %q, want saved-1", id)
+		}
+		svc.savedConnections = nil
+		return nil, nil
+	}
+	u := New(svc)
+	u.activeTab().connect.sqlitePath = "/tmp/named.db"
+	u.activeTab().connect.connectionName = "Demo DB"
+	tester := uitest.NewTester(u.View, 1400, 1400)
+
+	if err := tester.Click("Save"); err != nil {
+		t.Fatalf("save connection: %v", err)
+	}
+	if len(u.savedConnections) != 1 || u.savedConnections[0].Name != "Demo DB" || u.savedConnections[0].Path != "/tmp/named.db" {
+		t.Fatalf("saved connections = %+v", u.savedConnections)
+	}
+	if !tester.HasText("Saved Connections") || !tester.HasText("Demo DB") {
+		t.Fatalf("saved connection was not rendered: %v", tester.Texts())
+	}
+	if err := tester.Click("Delete Demo DB"); err != nil {
+		t.Fatalf("delete saved connection: %v", err)
+	}
+	if len(u.savedConnections) != 0 {
+		t.Fatalf("connections after delete = %+v", u.savedConnections)
+	}
+}

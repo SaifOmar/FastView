@@ -15,7 +15,7 @@ type PostgresParams struct {
 	Port     int    `json:"port"`
 	Database string `json:"database"`
 	User     string `json:"user"`
-	Password string `json:"password,omitempty"`
+	Password string `json:"-"`
 	SSLMode  string `json:"sslMode,omitempty"`
 }
 

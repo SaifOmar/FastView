@@ -34,9 +34,10 @@ type App struct {
 	sessions map[string]*core.Session
 	seq      int
 
-	recents *core.Recents
-	config  *core.Store
-	window  *mygo.Window
+	recents     *core.Recents
+	connections *core.Connections
+	config      *core.Store
+	window      *mygo.Window
 
 	// emitFn is where events go when there is no GUI runtime to deliver them,
 	// which is how the tests observe a session's output.
@@ -55,6 +56,11 @@ func NewApp() *App {
 		a.recents = r
 	} else {
 		a.recents = &core.Recents{}
+	}
+	if connections, err := core.LoadConnections(); err == nil {
+		a.connections = connections
+	} else {
+		a.connections = &core.Connections{}
 	}
 	a.config = core.NewStore(core.LoadConfig())
 	return a
@@ -119,6 +125,18 @@ func (a *App) Version() string { return version }
 // Recents is the open-recently-used list for the connect screen.
 func (a *App) Recents() []core.RecentEntry {
 	return a.recents.List()
+}
+
+func (a *App) SavedConnections() []core.SavedConnection {
+	return a.connections.List()
+}
+
+func (a *App) SaveConnection(connection core.SavedConnection) ([]core.SavedConnection, error) {
+	return a.connections.Save(connection)
+}
+
+func (a *App) DeleteConnection(id string) ([]core.SavedConnection, error) {
+	return a.connections.Delete(id)
 }
 
 // OpenFileDialog shows the native open dialog and returns the chosen path, or ""

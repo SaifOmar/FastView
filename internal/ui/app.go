@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
 
 	"fastview/internal/core"
 )
@@ -19,6 +20,9 @@ type Service interface {
 	SetThemePreference(string)
 	StartupArg() string
 	Recents() []core.RecentEntry
+	SavedConnections() []core.SavedConnection
+	SaveConnection(core.SavedConnection) ([]core.SavedConnection, error)
+	DeleteConnection(string) ([]core.SavedConnection, error)
 	OpenFileDialog() (string, error)
 	OpenSQLite(path string) (core.OpenResult, error)
 	TestPostgres(core.PostgresParams) error
@@ -50,9 +54,11 @@ type UI struct {
 	activeTabID string
 	tabSeq      int
 
-	recents     []core.RecentEntry
-	statusText  string
-	statusIsErr bool
+	recents          []core.RecentEntry
+	savedConnections []core.SavedConnection
+	statusText       string
+	statusIsErr      bool
+	palette          command.State
 }
 
 func New(svc Service) *UI {
@@ -61,6 +67,7 @@ func New(svc Service) *UI {
 	u.tabs = []*TabState{first}
 	u.activeTabID = first.id
 	u.recents = svc.Recents()
+	u.savedConnections = svc.SavedConnections()
 
 	svc.SetOnEvent(u.handleEvent)
 
@@ -321,6 +328,8 @@ func (u *UI) View(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() {
 		u.newConnectTab()
 	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyK, func() { u.palette.Open = true })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyP, func() { u.palette.Open = true })
 
 	t := c.Theme()
 	tab := u.activeTab()
@@ -341,6 +350,7 @@ func (u *UI) View(c *ui.Context) {
 
 		u.renderStatusBar(c, tab, t)
 	})
+	u.renderPalette(c)
 }
 
 func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
@@ -434,7 +444,7 @@ func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
 		ui.Text(c, leftText).TextColor(leftColor)
 		ui.Spacer(c)
 		ui.Text(c, rightText).TextColor(t.TextMuted).Padding(2, 6).Radius(4).Background(t.Background)
-		ui.Text(c, "Ctrl+O New Tab · Ctrl+F Filter · Ctrl+E Export").FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, "Ctrl+O New Tab · Ctrl+K Quick Switcher · Ctrl+F Filter · Ctrl+E Export").FontSize(11).TextColor(t.TextMuted)
 	})
 }
 

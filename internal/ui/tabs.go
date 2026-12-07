@@ -254,6 +254,9 @@ func (u *UI) renderTabBar(c *ui.Context) {
 		if ui.Button(c, "+").Tooltip("New tab (Ctrl+O)").Clicked() {
 			u.newConnectTab()
 		}
+		if ui.Button(c, "Ctrl+K").Tooltip("Quick Switcher (Ctrl+K)").Clicked() {
+			u.palette.Open = true
+		}
 		ui.Divider(c).Height(20)
 		selectedTheme := 0
 		switch u.svc.ThemePreference() {

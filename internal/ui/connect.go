@@ -14,18 +14,19 @@ import (
 var sslModes = []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
 
 type connectForm struct {
-	sqlitePath string
-	sqliteErr  string
-	pgHost     string
-	pgPort     string
-	pgDatabase string
-	pgUser     string
-	pgPassword string
-	pgSSLMode  string
-	busy       bool
-	pgErr      string
-	testOK     bool
-	testMsg    string
+	sqlitePath     string
+	sqliteErr      string
+	pgHost         string
+	pgPort         string
+	pgDatabase     string
+	pgUser         string
+	pgPassword     string
+	pgSSLMode      string
+	connectionName string
+	busy           bool
+	pgErr          string
+	testOK         bool
+	testMsg        string
 }
 
 func (u *UI) renderConnectView(c *ui.Context, tab *TabState) {
@@ -42,6 +43,7 @@ func (u *UI) renderConnectView(c *ui.Context, tab *TabState) {
 					ui.Box(c).Grow(1).Children(func() { u.renderSQLiteCard(c, tab, t) })
 					ui.Box(c).Grow(1).Children(func() { u.renderPostgresCard(c, tab, t) })
 				})
+				u.renderSavedConnections(c, tab, t)
 			})
 		})
 	})
@@ -71,6 +73,12 @@ func (u *UI) renderSQLiteCard(c *ui.Context, tab *TabState, t *ui.Theme) {
 		if tab.connect.sqliteErr != "" {
 			ui.Text(c, tab.connect.sqliteErr).TextColor(t.Danger)
 		}
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c, &tab.connect.connectionName).Placeholder("Connection name").Disabled(tab.connect.busy).Grow(1)
+			if ui.Button(c, "Save").Disabled(tab.connect.busy || strings.TrimSpace(tab.connect.connectionName) == "" || strings.TrimSpace(tab.connect.sqlitePath) == "").Clicked() {
+				u.saveConnection(tab, core.SavedConnection{Driver: "sqlite", Path: strings.TrimSpace(tab.connect.sqlitePath)})
+			}
+		})
 
 		sqliteRecents := u.recentsByKind("sqlite")
 		if len(sqliteRecents) > 0 {
@@ -124,6 +132,18 @@ func (u *UI) renderPostgresCard(c *ui.Context, tab *TabState, t *ui.Theme) {
 				u.openPostgres(c.Services(), tab)
 			}
 		})
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c, &tab.connect.connectionName).Placeholder("Connection name").Disabled(tab.connect.busy).Grow(1)
+			if ui.Button(c, "Save").Disabled(tab.connect.busy || strings.TrimSpace(tab.connect.connectionName) == "" || strings.TrimSpace(tab.connect.pgHost) == "").Clicked() {
+				params, err := parsePostgresParams(tab.connect)
+				if err != nil {
+					tab.connect.pgErr = err.Error()
+				} else {
+					params.Password = ""
+					u.saveConnection(tab, core.SavedConnection{Driver: "postgres", Postgres: &params})
+				}
+			}
+		})
 
 		if tab.connect.testMsg != "" {
 			col := t.Danger
@@ -153,6 +173,58 @@ func (u *UI) renderPostgresCard(c *ui.Context, tab *TabState, t *ui.Theme) {
 			})
 		}
 	})
+}
+
+func (u *UI) renderSavedConnections(c *ui.Context, tab *TabState, t *ui.Theme) {
+	ui.Column(c).FillWidth().Gap(8).Padding(14).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Text(c, "Saved Connections").FontSize(15).Bold()
+		if len(u.savedConnections) == 0 {
+			ui.Text(c, "Connections you save will appear here.").FontSize(12).TextColor(t.TextMuted)
+			return
+		}
+		for _, saved := range u.savedConnections {
+			c.Key("saved-connection-" + saved.ID)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				if ui.Button(c, saved.Name).Label("Open saved connection " + saved.Name).Disabled(tab.connect.busy).Grow(1).Clicked() {
+					if saved.Driver == "sqlite" {
+						tab.connect.sqlitePath = saved.Path
+						u.openSQLite(c.Services(), tab)
+					} else {
+						prefillSavedPostgres(&tab.connect, saved)
+					}
+				}
+				ui.Text(c, strings.ToUpper(saved.Driver)).FontSize(10).TextColor(t.TextMuted).Padding(2, 6).Radius(4).Background(t.Background)
+				if ui.Button(c, "×").Label("Delete "+saved.Name).Tooltip("Delete saved connection").Padding(2, 6).Clicked() {
+					items, err := u.svc.DeleteConnection(saved.ID)
+					if err != nil {
+						u.setStatus(err.Error(), true)
+					} else {
+						u.savedConnections = items
+					}
+				}
+			})
+		}
+	})
+}
+
+func (u *UI) saveConnection(tab *TabState, saved core.SavedConnection) {
+	saved.Name = strings.TrimSpace(tab.connect.connectionName)
+	items, err := u.svc.SaveConnection(saved)
+	if err != nil {
+		u.setStatus(err.Error(), true)
+		return
+	}
+	u.savedConnections = items
+	tab.connect.connectionName = ""
+	u.setStatus("Saved connection "+saved.Name, false)
+}
+
+func prefillSavedPostgres(f *connectForm, saved core.SavedConnection) {
+	if saved.Postgres == nil {
+		return
+	}
+	p := saved.Postgres
+	prefillPostgres(f, core.RecentEntry{Kind: "postgres", Host: p.Host, Port: p.Port, Database: p.Database, User: p.User, SSLMode: p.SSLMode})
 }
 
 func (u *UI) recentsByKind(kind string) []core.RecentEntry {

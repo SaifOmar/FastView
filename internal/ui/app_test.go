@@ -10,34 +10,58 @@ import (
 )
 
 type testService struct {
-	theme          string
-	startupArg     string
-	recents        []core.RecentEntry
-	openDialog     func() (string, error)
-	openSQLite     func(string) (core.OpenResult, error)
-	testPG         func(core.PostgresParams) error
-	openPG         func(core.PostgresParams) (core.OpenResult, error)
-	closeSess      func(string) error
-	selectTable    func(string, string, string) error
-	tableStructure func(string, string, string) (core.TableStructure, error)
-	requestPage    func(string, int) error
-	setSort        func(string, string, bool) error
-	setFilter      func(string, string) error
-	refresh        func(string) error
-	updateCell     func(string, string, *string, string, *string) (*core.WriteResult, error)
-	insertRow      func(string, []string, []*string) error
-	deleteRows     func(string, []core.RowRef) (int, error)
-	runQuery       func(string, string) error
-	exportCSV      func(string, string, [][]*string) (string, error)
-	onEvent        func(string, any)
+	theme            string
+	startupArg       string
+	recents          []core.RecentEntry
+	savedConnections []core.SavedConnection
+	saveConnection   func(core.SavedConnection) ([]core.SavedConnection, error)
+	deleteConnection func(string) ([]core.SavedConnection, error)
+	openDialog       func() (string, error)
+	openSQLite       func(string) (core.OpenResult, error)
+	testPG           func(core.PostgresParams) error
+	openPG           func(core.PostgresParams) (core.OpenResult, error)
+	closeSess        func(string) error
+	selectTable      func(string, string, string) error
+	tableStructure   func(string, string, string) (core.TableStructure, error)
+	requestPage      func(string, int) error
+	setSort          func(string, string, bool) error
+	setFilter        func(string, string) error
+	refresh          func(string) error
+	updateCell       func(string, string, *string, string, *string) (*core.WriteResult, error)
+	insertRow        func(string, []string, []*string) error
+	deleteRows       func(string, []core.RowRef) (int, error)
+	runQuery         func(string, string) error
+	exportCSV        func(string, string, [][]*string) (string, error)
+	onEvent          func(string, any)
 }
 
-func (s *testService) SetWindow(*mygo.Window)          {}
-func (s *testService) SetOnEvent(fn func(string, any)) { s.onEvent = fn }
-func (s *testService) ThemePreference() string         { return s.theme }
-func (s *testService) SetThemePreference(theme string) { s.theme = theme }
-func (s *testService) StartupArg() string              { return s.startupArg }
-func (s *testService) Recents() []core.RecentEntry     { return s.recents }
+func (s *testService) SetWindow(*mygo.Window)                   {}
+func (s *testService) SetOnEvent(fn func(string, any))          { s.onEvent = fn }
+func (s *testService) ThemePreference() string                  { return s.theme }
+func (s *testService) SetThemePreference(theme string)          { s.theme = theme }
+func (s *testService) StartupArg() string                       { return s.startupArg }
+func (s *testService) Recents() []core.RecentEntry              { return s.recents }
+func (s *testService) SavedConnections() []core.SavedConnection { return s.savedConnections }
+func (s *testService) SaveConnection(connection core.SavedConnection) ([]core.SavedConnection, error) {
+	if s.saveConnection != nil {
+		return s.saveConnection(connection)
+	}
+	s.savedConnections = append(s.savedConnections, connection)
+	return s.savedConnections, nil
+}
+func (s *testService) DeleteConnection(id string) ([]core.SavedConnection, error) {
+	if s.deleteConnection != nil {
+		return s.deleteConnection(id)
+	}
+	items := s.savedConnections[:0]
+	for _, connection := range s.savedConnections {
+		if connection.ID != id {
+			items = append(items, connection)
+		}
+	}
+	s.savedConnections = items
+	return items, nil
+}
 func (s *testService) OpenFileDialog() (string, error) {
 	if s.openDialog != nil {
 		return s.openDialog()
