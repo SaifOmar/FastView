@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#11313D"/>
+      <stop offset="55%" stop-color="#091E26"/>
+      <stop offset="100%" stop-color="#051116"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="64%" cy="44%" r="50%">
+      <stop offset="0%" stop-color="#2EC09C" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#2EC09C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="tealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6EE7D7"/>
+      <stop offset="48%" stop-color="#2EC09C"/>
+      <stop offset="100%" stop-color="#0F8F84"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F7DBA7"/>
+      <stop offset="100%" stop-color="#D9A86C"/>
+    </linearGradient>
+    <linearGradient id="rowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#316673"/>
+      <stop offset="100%" stop-color="#1F4752"/>
+    </linearGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#02090C" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#glow)"/>
+  <rect x="26" y="26" width="460" height="460" rx="106" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <g filter="url(#shadow)">
+    <!-- 3 crisp data-row bars cleanly aligned left of the speed chevron -->
+    <rect x="104" y="144" width="124" height="44" rx="14" fill="url(#goldGrad)"/>
+    <rect x="104" y="212" width="164" height="44" rx="14" fill="url(#rowGrad)"/>
+    <rect x="104" y="280" width="136" height="44" rx="14" fill="url(#rowGrad)"/>
+    <rect x="104" y="346" width="92" height="28" rx="10" fill="#183842"/>
+
+    <!-- Smooth rounded forward speed chevron -->
+    <path d="M 284 148 L 392 256 L 284 364"
+          fill="none" stroke="url(#tealGrad)" stroke-width="50"
+          stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
