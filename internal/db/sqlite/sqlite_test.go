@@ -69,6 +69,22 @@ func TestOpenEmptyPath(t *testing.T) {
 	}
 }
 
+func TestBuildDSNWindowsPaths(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`C:\database.sqlite`, "file:///C:/database.sqlite?_busy_timeout=5000&mode=rw"},
+		{`C:\Users\My Name\app.db`, "file:///C:/Users/My%20Name/app.db?_busy_timeout=5000&mode=rw"},
+		{`\\fileserver\share\app.db`, "file://fileserver/share/app.db?_busy_timeout=5000&mode=rw"},
+	}
+	for _, tc := range cases {
+		if got := BuildDSN(tc.in); got != tc.want {
+			t.Fatalf("BuildDSN(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // Integration behavior below requires the driver (added via go.mod by A).
 
 func TestOpenMissingFile(t *testing.T) {

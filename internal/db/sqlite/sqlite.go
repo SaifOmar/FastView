@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,11 +106,28 @@ func BuildDSN(path string) string {
 // testdata/chinook.db`, or any relative path typed into the connect box, never
 // opened a database at all. Absolutising here also pins the path at the moment
 // the URI is built, which is what the caller meant.
+func isWindowsDrivePath(path string) bool {
+	return len(path) >= 2 && path[1] == ':' && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))
+}
+
 func fileURI(path string, query url.Values) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	if !isWindowsDrivePath(path) && !strings.HasPrefix(path, `\\`) {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
 	}
-	u := url.URL{Scheme: "file", Path: path}
-	u.RawQuery = query.Encode()
+	path = strings.ReplaceAll(path, `\`, "/")
+	u := url.URL{Scheme: "file", RawQuery: query.Encode()}
+	if strings.HasPrefix(path, "//") {
+		if host, rest, ok := strings.Cut(strings.TrimPrefix(path, "//"), "/"); ok {
+			u.Host = host
+			u.Path = "/" + rest
+			return u.String()
+		}
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u.Path = path
 	return u.String()
 }
