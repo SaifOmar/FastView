@@ -121,6 +121,30 @@ func TestWriteEnforced(t *testing.T) {
 	}
 }
 
+func TestExecSQLReturnsRowsAffected(t *testing.T) {
+	dbPath := seedWritableDB(t)
+	c, err := Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.ExecSQL(context.Background(), `INSERT INTO t VALUES (1), (2)`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.ExecSQL(context.Background(), `UPDATE t SET a = 3`)
+	if err != nil || rows != 2 {
+		t.Fatalf("ExecSQL rows=%d err=%v, want 2 rows and no error", rows, err)
+	}
+	readOnly, err := OpenReadOnly(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	if _, err := readOnly.ExecSQL(context.Background(), `UPDATE t SET a = 4`); err == nil {
+		t.Fatal("read-only handle accepted UPDATE")
+	}
+}
+
 // A read-only *file* must still be refused rather than silently degrading to a
 // viewer, so the user finds out at connect time.
 func TestOpenReadOnlyFileIsRefused(t *testing.T) {

@@ -397,11 +397,15 @@ func (a *App) RequestPage(id string, offset int) error {
 
 // RunQuery runs one console statement and streams the result back.
 func (a *App) RunQuery(id, stmt string) error {
+	return a.RunSQL(id, stmt, false)
+}
+
+func (a *App) RunSQL(id, stmt string, allowWrite bool) error {
 	s, err := a.session(id)
 	if err != nil {
 		return err
 	}
-	return s.RunQuery(stmt)
+	return s.RunSQL(stmt, allowWrite)
 }
 
 // UpdateCell writes one cell, addressed by the row's primary key.

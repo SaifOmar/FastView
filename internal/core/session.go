@@ -74,6 +74,10 @@ type Queryer interface {
 	Query(ctx context.Context, stmt string, rowCap int) ([]db.Column, [][][]byte, error)
 }
 
+type SQLExecutor interface {
+	ExecSQL(ctx context.Context, stmt string) (int64, error)
+}
+
 type TableStructure = db.TableStructure
 type ColumnInfo = db.ColumnInfo
 type IndexInfo = db.IndexInfo
@@ -902,9 +906,63 @@ func RowsFromWire(rows [][]*string, cols []db.Column) ([][][]byte, error) {
 // pages. A statement has no stable ordering to page through, so it is one
 // capped read rather than the paged stream a table uses.
 func (s *Session) RunQuery(stmt string) error {
-	if err := GuardQuery(stmt); err != nil {
+	return s.RunSQL(stmt, false)
+}
+
+func (s *Session) RunSQL(stmt string, allowWrite bool) error {
+	if err := GuardQuery(stmt); err == nil {
+		return s.runReadQuery(stmt)
+	} else if !allowWrite {
 		return err
 	}
+	body, err := stripLeadingNoise(stmt)
+	if err != nil {
+		return err
+	}
+	if body == "" {
+		return errors.New("type a query first")
+	}
+	if _, multiple := trailingStatement(body); multiple {
+		return errors.New("one statement at a time: the console runs a single query")
+	}
+	exec, ok := s.conn.(SQLExecutor)
+	if !ok {
+		return errNoWriter
+	}
+	t0 := time.Now()
+	rows, err := exec.ExecSQL(context.Background(), stmt)
+	if err != nil {
+		return err
+	}
+	s.Status(fmt.Sprintf("Statement executed · %s rows affected (%s)", humanCount(rows), time.Since(t0).Round(time.Millisecond)), false)
+	nodes, catErr := s.conn.Catalog(context.Background())
+	s.mu.Lock()
+	if catErr == nil {
+		s.nodes = nodes
+		if s.hasNode {
+			key := NodeKey(s.node)
+			s.hasNode = false
+			for _, n := range nodes {
+				if NodeKey(n) == key {
+					s.node = n
+					s.hasNode = true
+					break
+				}
+			}
+		}
+	}
+	node := s.hasNode
+	s.mu.Unlock()
+	if catErr == nil {
+		s.emit(EventCatalog, WireCatalog{Session: s.id, Kind: s.kind, Label: s.label, Nodes: WireNodes(nodes)})
+	}
+	if node {
+		s.Refresh()
+	}
+	return nil
+}
+
+func (s *Session) runReadQuery(stmt string) error {
 	if s.queryer == nil {
 		return ErrNoQueryer
 	}

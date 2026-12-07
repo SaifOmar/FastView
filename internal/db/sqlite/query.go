@@ -98,6 +98,17 @@ func (c *Conn) Query(ctx context.Context, stmt string, rowCap int) ([]db.Column,
 	return cols, out, nil
 }
 
+func (c *Conn) ExecSQL(ctx context.Context, stmt string) (int64, error) {
+	if c == nil || c.sq == nil {
+		return 0, fmt.Errorf("exec: connection closed")
+	}
+	result, err := c.sq.ExecContext(ctx, stmt)
+	if err != nil {
+		return 0, fmt.Errorf("exec: %w", err)
+	}
+	return result.RowsAffected()
+}
+
 // normalizeRow converts scanned driver values into cell bytes: nil stays nil
 // (SQL NULL), []byte passes through, anything else is rendered through fmt so
 // a surprising affinity cannot panic the grid.

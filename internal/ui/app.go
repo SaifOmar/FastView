@@ -37,7 +37,7 @@ type Service interface {
 	UpdateCell(sessionID, pkCol string, pkVal *string, col string, val *string) (*core.WriteResult, error)
 	InsertRow(sessionID string, cols []string, vals []*string) error
 	DeleteRows(sessionID string, refs []core.RowRef) (int, error)
-	RunQuery(sessionID, sql string) error
+	RunSQL(sessionID, sql string, allowWrite bool) error
 	ExportCSV(sessionID, table string, selectedRows [][]*string) (string, error)
 	ExportQueryResult(defaultName, format string, columns []core.WireColumn, rows [][]*string) (string, error)
 }
@@ -413,12 +413,16 @@ func (u *UI) runQuery(c *ui.Context, tab *TabState) {
 	tab.queryColumns = nil
 	tab.queryTotal = 0
 	tab.queryFinal = false
-	if err := u.svc.RunQuery(tab.sessionID, tab.QueryEditor.Buffer.String()); err != nil {
+	stmt := tab.QueryEditor.SelectedText()
+	if strings.TrimSpace(stmt) == "" {
+		stmt = tab.QueryEditor.Buffer.String()
+	}
+	if err := u.svc.RunSQL(tab.sessionID, stmt, tab.queryReadWrite); err != nil {
 		tab.queryRunning = false
 		tab.queryError = err.Error()
 		u.setStatus(err.Error(), true)
 	} else {
-		sql := tab.QueryEditor.Buffer.String()
+		sql := stmt
 		entries := make([]queryHistoryEntry, 0, len(tab.queryHistory)+1)
 		entries = append(entries, queryHistoryEntry{SQL: sql, At: time.Now()})
 		for _, entry := range tab.queryHistory {

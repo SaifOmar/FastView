@@ -31,6 +31,7 @@ type testService struct {
 	insertRow        func(string, []string, []*string) error
 	deleteRows       func(string, []core.RowRef) (int, error)
 	runQuery         func(string, string) error
+	runSQL           func(string, string, bool) error
 	exportCSV        func(string, string, [][]*string) (string, error)
 	exportQuery      func(string, string, []core.WireColumn, [][]*string) (string, error)
 	onEvent          func(string, any)
@@ -152,6 +153,12 @@ func (s *testService) RunQuery(id, sql string) error {
 		return s.runQuery(id, sql)
 	}
 	return nil
+}
+func (s *testService) RunSQL(id, sql string, allowWrite bool) error {
+	if s.runSQL != nil {
+		return s.runSQL(id, sql, allowWrite)
+	}
+	return s.RunQuery(id, sql)
 }
 func (s *testService) ExportCSV(id, table string, rows [][]*string) (string, error) {
 	if s.exportCSV != nil {

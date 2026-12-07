@@ -79,6 +79,59 @@ func TestQueryRunReturnsImmediateError(t *testing.T) {
 	}
 }
 
+func TestQuerySelectionAndReadWriteToggle(t *testing.T) {
+	var got string
+	var allowWrite bool
+	svc := &testService{runSQL: func(_ string, sql string, write bool) error {
+		got, allowWrite = sql, write
+		return nil
+	}}
+	u, tester := connectedTester(t, svc)
+	if err := tester.Click("Query"); err != nil {
+		t.Fatal(err)
+	}
+	tab := u.activeTab()
+	tab.QueryEditor.Buffer.Set("SELECT 1;\nUPDATE users SET active = 1")
+	tab.QueryEditor.Select(len("SELECT 1;\n"), len("SELECT 1;\nUPDATE users SET active = 1"))
+	tester.Frame()
+	if err := tester.Click("Run Selection"); err != nil {
+		t.Fatal(err)
+	}
+	if got != "UPDATE users SET active = 1" || allowWrite {
+		t.Fatalf("default RunSQL(%q, %v), expected read-only", got, allowWrite)
+	}
+	tab.queryRunning = false
+	if err := tester.Click("Read-write"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Run Selection"); err != nil {
+		t.Fatal(err)
+	}
+	if got != "UPDATE users SET active = 1" || !allowWrite {
+		t.Fatalf("RunSQL(%q, %v), expected selected write", got, allowWrite)
+	}
+	tab.QueryEditor.Select(0, 0)
+	tab.queryRunning = false
+	tester.Frame()
+	if err := tester.Click("Run"); err != nil {
+		t.Fatal(err)
+	}
+	if got != "SELECT 1;\nUPDATE users SET active = 1" || !allowWrite {
+		t.Fatalf("RunSQL(%q, %v), expected full buffer", got, allowWrite)
+	}
+}
+
+func TestSQLCompletionsIncludeCatalogAndColumns(t *testing.T) {
+	tab := &TabState{
+		catalog:   []core.WireNode{{Name: "customers"}, {Name: "orders"}},
+		structure: core.TableStructure{Columns: []core.ColumnInfo{{Name: "customer_id"}}},
+	}
+	got := SQLCompletions(tab, "cu")
+	if len(got) != 2 || got[0].Label != "customers" || got[1].Label != "customer_id" {
+		t.Fatalf("completions = %#v", got)
+	}
+}
+
 func TestQueryHistoryAndResultExports(t *testing.T) {
 	exports := make([]string, 0, 2)
 	svc := &testService{}

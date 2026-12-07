@@ -3,11 +3,39 @@ package ui
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
+
+func SQLCompletions(tab *TabState, prefix string) []editor.Completion {
+	words := []string{"SELECT", "FROM", "WHERE", "JOIN", "LEFT JOIN", "RIGHT JOIN", "ORDER BY", "GROUP BY", "LIMIT", "INSERT INTO", "UPDATE", "DELETE FROM", "VALUES", "SET", "CREATE TABLE", "ALTER TABLE", "DROP TABLE", "AND", "OR", "AS", "ON", "HAVING", "UNION", "EXPLAIN"}
+	for _, node := range tab.catalog {
+		words = append(words, node.Name)
+	}
+	for _, col := range tab.structure.Columns {
+		words = append(words, col.Name)
+	}
+	if structure, ok := tab.structures[tab.activeKey]; ok {
+		for _, col := range structure.Columns {
+			words = append(words, col.Name)
+		}
+	}
+	seen := make(map[string]bool)
+	out := make([]editor.Completion, 0, len(words))
+	prefix = strings.ToLower(prefix)
+	for _, word := range words {
+		key := strings.ToLower(word)
+		if seen[key] || prefix != "" && !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		seen[key] = true
+		out = append(out, editor.Completion{Label: word, Kind: editor.CompletionText})
+	}
+	return out
+}
 
 func (u *UI) renderConsole(c *ui.Context, tab *TabState) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, func() { u.runQuery(c, tab) })
@@ -16,6 +44,8 @@ func (u *UI) renderConsole(c *ui.Context, tab *TabState) {
 		ui.Column(c).Fill().Children(func() {
 			ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(8).Padding(6, 8).Children(func() {
 				ui.Text(c, "One read statement: SELECT, WITH, VALUES or EXPLAIN.").TextColor(theme.TextMuted)
+				ui.Text(c, "Read-only").TextColor(theme.TextMuted)
+				ui.Checkbox(c, &tab.queryReadWrite, "Read-write")
 				ui.Spacer(c)
 				status := "Ready"
 				if tab.queryRunning {
@@ -28,7 +58,11 @@ func (u *UI) renderConsole(c *ui.Context, tab *TabState) {
 					status = fmt.Sprintf("%d %s · %s", tab.queryTotal, unit, tab.queryElapsed.Round(time.Millisecond))
 				}
 				ui.Text(c, status).TextColor(theme.TextMuted)
-				if ui.PrimaryButton(c, "Run").Disabled(tab.queryRunning).Tooltip("Run query (Cmd+Enter)").Clicked() {
+				runLabel := "Run"
+				if !tab.QueryEditor.Selection().Empty() {
+					runLabel = "Run Selection"
+				}
+				if ui.PrimaryButton(c, runLabel).Disabled(tab.queryRunning).Tooltip("Run query (Cmd+Enter)").Clicked() {
 					u.runQuery(c, tab)
 				}
 				if ui.Button(c, "History").Clicked() {

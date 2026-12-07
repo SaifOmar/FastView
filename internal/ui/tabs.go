@@ -51,6 +51,7 @@ type TabState struct {
 	lastSortSet     bool
 	sort            ui.SortOrder
 	mode            int
+	queryReadWrite  bool
 	QueryEditor     editor.State
 	queryColumns    []core.WireColumn
 	queryRows       map[int][]*string
@@ -111,6 +112,9 @@ func (u *UI) createTab() *TabState {
 	}
 	t.QueryEditor.Buffer = editor.NewBuffer("")
 	t.QueryEditor.Buffer.SetLanguage(editor.LanguageFor("query.sql"))
+	t.QueryEditor.OnCompletion = func(req editor.CompletionRequest) {
+		t.QueryEditor.ShowCompletions(req.Offset-len(req.Prefix), SQLCompletions(t, req.Prefix))
+	}
 	t.structureEditor.Buffer = editor.NewBuffer("")
 	t.structureEditor.Buffer.SetLanguage(editor.LanguageFor("schema.sql"))
 	t.structureEditor.ReadOnly = true

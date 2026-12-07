@@ -73,6 +73,17 @@ func (c *Conn) Query(ctx context.Context, stmt string, rowCap int) ([]db.Column,
 	return cols, out, nil
 }
 
+func (c *Conn) ExecSQL(ctx context.Context, stmt string) (int64, error) {
+	if c == nil || c.pool == nil {
+		return 0, fmt.Errorf("exec: connection closed")
+	}
+	tag, err := c.pool.Exec(ctx, stmt)
+	if err != nil {
+		return 0, fmt.Errorf("exec: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // oidTypeName renders a type OID as the name the grid shows. An unknown OID
 // keeps its number rather than becoming an empty header.
 func oidTypeName(oid uint32) string {
