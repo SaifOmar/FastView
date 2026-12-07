@@ -185,7 +185,18 @@ func (u *UI) renderSavedConnections(c *ui.Context, tab *TabState, t *ui.Theme) {
 		for _, saved := range u.savedConnections {
 			c.Key("saved-connection-" + saved.ID)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				if ui.Button(c, saved.Name).Label("Open saved connection " + saved.Name).Disabled(tab.connect.busy).Grow(1).Clicked() {
+				subtitle := saved.Path
+				if saved.Driver == "postgres" && saved.Postgres != nil {
+					p := saved.Postgres
+					subtitle = fmt.Sprintf("%s@%s:%d/%s", p.User, p.Host, p.Port, p.Database)
+				}
+				button := ui.ButtonBase(c).Label("Open saved connection "+saved.Name).Disabled(tab.connect.busy).Grow(1).Padding(6, 8).Children(func() {
+					ui.Column(c).AlignItems(ui.Start).Gap(2).Children(func() {
+						ui.Text(c, saved.Name).Bold().SingleLine()
+						ui.Text(c, subtitle).FontSize(11).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+					})
+				})
+				if button.Clicked() {
 					if saved.Driver == "sqlite" {
 						tab.connect.sqlitePath = saved.Path
 						u.openSQLite(c.Services(), tab)

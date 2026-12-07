@@ -35,6 +35,22 @@ func TestQuickSwitcherOpensFiltersAndSelectsTable(t *testing.T) {
 	if !u.palette.Open || !tester.HasText("Mode: Data") || !tester.HasText("user_summary") {
 		t.Fatalf("Cmd+K did not open the palette: open=%v texts=%v", u.palette.Open, tester.Texts())
 	}
+	if !tester.HasText("Table") || !tester.HasText("View") || !tester.HasText("Action") {
+		t.Fatalf("palette categories are missing: %v", tester.Texts())
+	}
+	texts := tester.Texts()
+	userIndex, actionIndex := -1, -1
+	for i, text := range texts {
+		if text == "users" && userIndex < 0 {
+			userIndex = i
+		}
+		if text == "Mode: Data" {
+			actionIndex = i
+		}
+	}
+	if userIndex < 0 || actionIndex < 0 || userIndex > actionIndex {
+		t.Fatalf("active tables should precede global actions: %v", texts)
+	}
 	tester.Type("users")
 	tester.Key(0, uitest.KeyEnter)
 	if selected != "session-1::users" || u.activeTab().activeKey != "users" || u.activeTab().mode != 0 {
@@ -57,6 +73,18 @@ func TestQuickSwitcherModeAndThemeCommands(t *testing.T) {
 	tester.Key(uitest.Cmd, uitest.KeyK)
 	if !tester.HasText("Theme: Light") {
 		t.Fatal("theme commands are missing from the palette")
+	}
+}
+
+func TestQuickSwitcherShowsSavedCategory(t *testing.T) {
+	u := New(&testService{
+		theme:            "system",
+		savedConnections: []core.SavedConnection{{ID: "saved-1", Name: "Demo DB", Driver: "sqlite", Path: "/tmp/demo.db"}},
+	})
+	tester := uitest.NewTester(u.View, 1000, 700)
+	tester.Key(uitest.Cmd, uitest.KeyK)
+	if !tester.HasText("Saved") || !tester.HasText("Demo DB") {
+		t.Fatalf("saved connection category is missing: %v", tester.Texts())
 	}
 }
 
@@ -87,6 +115,9 @@ func TestConnectScreenSavesAndDeletesNamedConnection(t *testing.T) {
 	}
 	if !tester.HasText("Saved Connections") || !tester.HasText("Demo DB") {
 		t.Fatalf("saved connection was not rendered: %v", tester.Texts())
+	}
+	if !tester.HasText("/tmp/named.db") {
+		t.Fatalf("saved connection path subtitle is missing: %v", tester.Texts())
 	}
 	if err := tester.Click("Delete Demo DB"); err != nil {
 		t.Fatalf("delete saved connection: %v", err)

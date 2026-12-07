@@ -108,6 +108,24 @@ func (u *UI) renderStructure(c *ui.Context, tab *TabState) {
 				})
 			}
 
+			ui.Text(c, "Foreign Keys").FontSize(14).Bold()
+			if len(tab.structure.ForeignKeys) == 0 {
+				ui.Text(c, "No foreign keys").TextColor(t.TextMuted)
+			} else {
+				ui.Column(c).FillWidth().Gap(5).Children(func() {
+					for _, key := range tab.structure.ForeignKeys {
+						detail := key.Column + " -> " + key.RefTable + "(" + key.RefColumn + ")"
+						if key.OnUpdate != "" && !strings.EqualFold(key.OnUpdate, "NO ACTION") {
+							detail += " · ON UPDATE " + key.OnUpdate
+						}
+						if key.OnDelete != "" && !strings.EqualFold(key.OnDelete, "NO ACTION") {
+							detail += " · ON DELETE " + key.OnDelete
+						}
+						ui.Text(c, detail).Font("monospace").SingleLine().Ellipsis("…").Padding(6, 8).Radius(5).Background(t.Surface)
+					}
+				})
+			}
+
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(c, "DDL").FontSize(14).Bold()
 				ui.Spacer(c)
@@ -116,6 +134,7 @@ func (u *UI) renderStructure(c *ui.Context, tab *TabState) {
 				}
 			})
 			tab.structureEditor.ReadOnly = true
+			tab.structureEditor.SoftWrap = true
 			editor.View(c, &tab.structureEditor).Height(280)
 		})
 	})

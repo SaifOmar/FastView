@@ -130,7 +130,8 @@ func TestTableStructure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'anon', email TEXT)`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'anon', email TEXT, account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE ON UPDATE RESTRICT)`,
+		`CREATE TABLE accounts (id INTEGER PRIMARY KEY)`,
 		`CREATE UNIQUE INDEX idx_users_email ON users(email)`,
 	} {
 		if _, err := s.Exec(stmt); err != nil {
@@ -150,8 +151,8 @@ func TestTableStructure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TableStructure: %v", err)
 	}
-	if len(structure.Columns) != 3 {
-		t.Fatalf("columns = %+v, want 3 columns", structure.Columns)
+	if len(structure.Columns) != 4 {
+		t.Fatalf("columns = %+v, want 4 columns", structure.Columns)
 	}
 	if got := structure.Columns[0]; got.Name != "id" || !got.PrimaryKey || got.Nullable {
 		t.Errorf("primary key column = %+v", got)
@@ -162,7 +163,16 @@ func TestTableStructure(t *testing.T) {
 	if len(structure.Indexes) != 1 || structure.Indexes[0].Name != "idx_users_email" || !structure.Indexes[0].Unique || strings.Join(structure.Indexes[0].Columns, ",") != "email" {
 		t.Errorf("indexes = %+v", structure.Indexes)
 	}
+	if len(structure.ForeignKeys) != 1 {
+		t.Fatalf("foreign keys = %+v, want one", structure.ForeignKeys)
+	}
+	if got := structure.ForeignKeys[0]; got.Column != "account_id" || got.RefTable != "accounts" || got.RefColumn != "id" || got.OnUpdate != "RESTRICT" || got.OnDelete != "CASCADE" {
+		t.Errorf("foreign key = %+v", got)
+	}
 	if !strings.Contains(structure.DDL, "CREATE TABLE users") || !strings.Contains(structure.DDL, "DEFAULT 'anon'") {
 		t.Errorf("DDL = %q", structure.DDL)
+	}
+	if !strings.Contains(structure.DDL, "CREATE TABLE users (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL DEFAULT 'anon',") {
+		t.Errorf("DDL was not formatted onto indented lines: %q", structure.DDL)
 	}
 }

@@ -20,9 +20,10 @@ type Column struct {
 }
 
 type TableStructure struct {
-	Columns []ColumnInfo
-	Indexes []IndexInfo
-	DDL     string
+	Columns     []ColumnInfo
+	Indexes     []IndexInfo
+	ForeignKeys []ForeignKeyInfo
+	DDL         string
 }
 
 type ColumnInfo struct {
@@ -38,6 +39,14 @@ type IndexInfo struct {
 	Unique     bool
 	Columns    []string
 	Definition string
+}
+
+type ForeignKeyInfo struct {
+	Column    string
+	RefTable  string
+	RefColumn string
+	OnUpdate  string
+	OnDelete  string
 }
 
 // Structurer is the optional schema-inspection side of a connection.

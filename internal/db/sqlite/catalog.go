@@ -174,11 +174,82 @@ func (c *Conn) TableStructure(ctx context.Context, schema, name string) (db.Tabl
 		structure.Indexes = append(structure.Indexes, index)
 	}
 
+	rows, err = c.sq.QueryContext(ctx, "PRAGMA "+QuoteIdent(schema)+".foreign_key_list("+QuoteIdent(name)+")")
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: foreign_key_list: %w", schema, name, err)
+	}
+	for rows.Next() {
+		var id, seq int
+		var refTable, column, refColumn, onUpdate, onDelete, match string
+		if err := rows.Scan(&id, &seq, &refTable, &column, &refColumn, &onUpdate, &onDelete, &match); err != nil {
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: scan foreign key: %w", schema, name, err)
+		}
+		structure.ForeignKeys = append(structure.ForeignKeys, db.ForeignKeyInfo{
+			Column: column, RefTable: refTable, RefColumn: refColumn,
+			OnUpdate: onUpdate, OnDelete: onDelete,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return structure, fmt.Errorf("table structure %s.%s: iterate foreign keys: %w", schema, name, err)
+	}
+	rows.Close()
+
 	err = c.sq.QueryRowContext(ctx, "SELECT sql FROM "+QuoteIdent(schema)+".sqlite_master WHERE type IN ('table','view') AND name=?", name).Scan(&structure.DDL)
 	if err != nil {
 		return structure, fmt.Errorf("table structure %s.%s: ddl: %w", schema, name, err)
 	}
+	structure.DDL = formatCreateTable(structure.DDL)
 	return structure, nil
+}
+
+func formatCreateTable(ddl string) string {
+	if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(ddl)), "CREATE TABLE") {
+		return ddl
+	}
+	open := strings.IndexByte(ddl, '(')
+	close := strings.LastIndexByte(ddl, ')')
+	if open < 0 || close <= open {
+		return ddl
+	}
+	var parts []string
+	start, depth := open+1, 0
+	var quote byte
+	for i := open + 1; i < close; i++ {
+		ch := ddl[i]
+		if quote != 0 {
+			if ch == quote {
+				if i+1 < close && ddl[i+1] == quote {
+					i++
+				} else {
+					quote = 0
+				}
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"', '`':
+			quote = ch
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				parts = append(parts, strings.TrimSpace(ddl[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(ddl[start:close]))
+	if len(parts) == 0 {
+		return ddl
+	}
+	for i := range parts {
+		parts[i] = "  " + parts[i]
+	}
+	return strings.TrimSpace(ddl[:open+1]) + "\n" + strings.Join(parts, ",\n") + "\n" + ddl[close:]
 }
 
 // tableColumns reads PRAGMA table_info; pk column order is ignored —

@@ -113,6 +113,49 @@ func (c *Conn) TableStructure(ctx context.Context, schema, name string) (db.Tabl
 	}
 
 	rows, err = c.pool.Query(ctx, `
+		SELECT kcu.column_name, ccu.table_name, ccu.column_name,
+		       rc.update_rule, rc.delete_rule
+		FROM information_schema.table_constraints tc
+		JOIN information_schema.key_column_usage kcu
+		  ON tc.constraint_catalog = kcu.constraint_catalog
+		 AND tc.constraint_schema = kcu.constraint_schema
+		 AND tc.constraint_name = kcu.constraint_name
+		 AND tc.table_name = kcu.table_name
+		JOIN information_schema.referential_constraints rc
+		  ON tc.constraint_catalog = rc.constraint_catalog
+		 AND tc.constraint_schema = rc.constraint_schema
+		 AND tc.constraint_name = rc.constraint_name
+		JOIN information_schema.constraint_column_usage ccu
+		  ON tc.constraint_catalog = ccu.constraint_catalog
+		 AND tc.constraint_schema = ccu.constraint_schema
+		 AND tc.constraint_name = ccu.constraint_name
+		JOIN information_schema.key_column_usage referenced_kcu
+		  ON rc.unique_constraint_catalog = referenced_kcu.constraint_catalog
+		 AND rc.unique_constraint_schema = referenced_kcu.constraint_schema
+		 AND rc.unique_constraint_name = referenced_kcu.constraint_name
+		 AND referenced_kcu.ordinal_position = kcu.position_in_unique_constraint
+		 AND referenced_kcu.column_name = ccu.column_name
+		WHERE tc.constraint_type = 'FOREIGN KEY'
+		  AND tc.table_schema = $1 AND tc.table_name = $2
+		ORDER BY kcu.ordinal_position`, schema, name)
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: foreign keys: %w", schema, name, err)
+	}
+	for rows.Next() {
+		var key db.ForeignKeyInfo
+		if err := rows.Scan(&key.Column, &key.RefTable, &key.RefColumn, &key.OnUpdate, &key.OnDelete); err != nil {
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: scan foreign key: %w", schema, name, err)
+		}
+		structure.ForeignKeys = append(structure.ForeignKeys, key)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return structure, fmt.Errorf("table structure %s.%s: iterate foreign keys: %w", schema, name, err)
+	}
+	rows.Close()
+
+	rows, err = c.pool.Query(ctx, `
 		SELECT indexname, indexdef
 		FROM pg_indexes
 		WHERE schemaname = $1 AND tablename = $2

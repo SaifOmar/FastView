@@ -51,7 +51,7 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 			u.renderInlineEditor(c, tab, node.Columns[col])
 			return
 		}
-		cell := ui.Box(c).FillWidth().Background(func() ui.Color {
+		cell := ui.Box(c).Fill().Margin(-t.Space(1.5), -t.Space(2.5)).Background(func() ui.Color {
 			if row%2 == 1 {
 				return t.Surface
 			}

@@ -21,8 +21,9 @@ func TestStructureModeRendersAndCopiesDDL(t *testing.T) {
 				{Name: "id", Type: "INTEGER", PrimaryKey: true},
 				{Name: "name", Type: "TEXT", Default: "'anon'"},
 			},
-			Indexes: []core.IndexInfo{{Name: "idx_users_name", Unique: true, Columns: []string{"name"}}},
-			DDL:     ddl,
+			Indexes:     []core.IndexInfo{{Name: "idx_users_name", Unique: true, Columns: []string{"name"}}},
+			ForeignKeys: []core.ForeignKeyInfo{{Column: "account_id", RefTable: "accounts", RefColumn: "id", OnDelete: "CASCADE"}},
+			DDL:         ddl,
 		}, nil
 	}}
 	u, tester := connectedTester(t, svc)
@@ -46,7 +47,7 @@ func TestStructureModeRendersAndCopiesDDL(t *testing.T) {
 	if u.activeTab().mode != 2 {
 		t.Fatalf("mode = %d, want Structure (2)", u.activeTab().mode)
 	}
-	for _, want := range []string{"Columns", "id", "INTEGER", "PK", "name", "'anon'", "Indexes", "idx_users_name", "UNIQUE", "DDL"} {
+	for _, want := range []string{"Columns", "id", "INTEGER", "PK", "name", "'anon'", "Indexes", "idx_users_name", "UNIQUE", "Foreign Keys", "account_id -> accounts(id)", "ON DELETE CASCADE", "DDL"} {
 		if !tester.HasText(want) {
 			t.Errorf("Structure view missing %q; texts=%v", want, tester.Texts())
 		}

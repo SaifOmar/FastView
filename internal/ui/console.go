@@ -14,7 +14,7 @@ func (u *UI) renderConsole(c *ui.Context, tab *TabState) {
 	theme := c.Theme()
 	ui.SplitVertical(c, &tab.querySplit, func() {
 		ui.Column(c).Fill().Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 8).Children(func() {
+			ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(8).Padding(6, 8).Children(func() {
 				ui.Text(c, "One read statement: SELECT, WITH, VALUES or EXPLAIN.").TextColor(theme.TextMuted)
 				ui.Spacer(c)
 				status := "Ready"

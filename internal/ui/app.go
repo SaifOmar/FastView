@@ -457,7 +457,7 @@ func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
 		rightText = fmt.Sprintf("%s · %s", tab.driver, tab.title)
 	}
 
-	ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Gap(10).Padding(3, 12).Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+	ui.Row(c).FillWidth().Height(28).Shrink(0).AlignItems(ui.Center).Gap(10).Padding(3, 12).Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Text(c, leftText).TextColor(leftColor)
 		ui.Spacer(c)
 		ui.Text(c, rightText).TextColor(t.TextMuted).Padding(2, 6).Radius(4).Background(t.Background)

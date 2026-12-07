@@ -77,6 +77,7 @@ type Queryer interface {
 type TableStructure = db.TableStructure
 type ColumnInfo = db.ColumnInfo
 type IndexInfo = db.IndexInfo
+type ForeignKeyInfo = db.ForeignKeyInfo
 
 type RowFetcher interface {
 	FetchRow(ctx context.Context, table, pkCol string, pkVal []byte) ([]db.Column, [][]byte, error)

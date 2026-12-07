@@ -11,18 +11,19 @@ import (
 )
 
 func (u *UI) renderPalette(c *ui.Context) {
-	items := []command.Item{
-		{ID: "mode:data", Title: "Mode: Data", Keywords: "table rows"},
-		{ID: "mode:structure", Title: "Mode: Structure", Keywords: "schema ddl"},
-		{ID: "mode:query", Title: "Mode: Query", Keywords: "sql console"},
-		{ID: "new-tab", Title: "New Tab", Keywords: "connect database"},
-		{ID: "refresh", Title: "Refresh", Keywords: "reload"},
-		{ID: "inspector", Title: "Toggle Row Inspector", Keywords: "details"},
-		{ID: "export-csv", Title: "Export CSV", Keywords: "download"},
-		{ID: "theme:system", Title: "Theme: System"},
-		{ID: "theme:light", Title: "Theme: Light"},
-		{ID: "theme:dark", Title: "Theme: Dark"},
+	actions := []command.Item{
+		{ID: "mode:data", Title: "Mode: Data", Detail: "Action", Keywords: "table rows"},
+		{ID: "mode:structure", Title: "Mode: Structure", Detail: "Action", Keywords: "schema ddl"},
+		{ID: "mode:query", Title: "Mode: Query", Detail: "Action", Keywords: "sql console"},
+		{ID: "new-tab", Title: "New Tab", Detail: "Action", Keywords: "connect database"},
+		{ID: "refresh", Title: "Refresh", Detail: "Action", Keywords: "reload"},
+		{ID: "inspector", Title: "Toggle Row Inspector", Detail: "Action", Keywords: "details"},
+		{ID: "export-csv", Title: "Export CSV", Detail: "Action", Keywords: "download"},
+		{ID: "theme:system", Title: "Theme: System", Detail: "Action"},
+		{ID: "theme:light", Title: "Theme: Light", Detail: "Action"},
+		{ID: "theme:dark", Title: "Theme: Dark", Detail: "Action"},
 	}
+	items := make([]command.Item, 0, len(actions)+8)
 	tab := u.activeTab()
 	if tab != nil && tab.connected() {
 		for _, node := range tab.catalog {
@@ -33,17 +34,23 @@ func (u *UI) renderPalette(c *ui.Context) {
 			if node.Schema != "" && node.Schema != "main" && node.Schema != "public" {
 				label = node.Schema + "." + label
 			}
-			items = append(items, command.Item{ID: "table:" + node.Key, Title: label, Detail: node.Kind, Keywords: "table view"})
+			category := "Table"
+			if node.Kind == "view" {
+				category = "View"
+			}
+			items = append(items, command.Item{ID: "table:" + node.Key, Title: label, Detail: category, Keywords: "table view"})
 		}
 	}
+	items = append(items, actions...)
 	for _, saved := range u.savedConnections {
 		items = append(items, command.Item{
 			ID:       "connection:" + saved.ID,
 			Title:    saved.Name,
-			Detail:   saved.Driver,
+			Detail:   "Saved",
 			Keywords: "saved connection database " + saved.Driver,
 		})
 	}
+	u.palette.Height = 360
 	chosen, ok := command.Palette(c, &u.palette, items)
 	if ok {
 		u.runPaletteCommand(c, chosen)
