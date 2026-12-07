@@ -25,25 +25,28 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 			realColumns = append(realColumns, i)
 		}
 	}
-	columns := make([]ui.TableColumn, len(realColumns))
-	for visibleCol, i := range realColumns {
+	columns := make([]ui.TableColumn, 0, len(realColumns)+1)
+	columns = append(columns, ui.TableColumn{
+		ID:        "__row",
+		Width:     48,
+		MinWidth:  40,
+		MaxWidth:  72,
+		Fixed:     true,
+		Frozen:    true,
+		RowHeader: true,
+		Align:     ui.End,
+	})
+	for _, i := range realColumns {
 		col := node.Columns[i]
-		title := col.Name
-		if col.IsPK {
-			title += " · PK"
-		}
-		if foreignKeyForColumn(tab, col.Name) != nil {
-			title += " · FK"
-		}
-		if col.DBType != "" {
-			title += " · " + col.DBType
-		}
-		align := ui.Start
-		typ := strings.ToUpper(col.DBType)
-		if strings.Contains(typ, "INT") || strings.Contains(typ, "REAL") || strings.Contains(typ, "NUM") || strings.Contains(typ, "DECIMAL") || strings.Contains(typ, "FLOAT") {
-			align = ui.End
-		}
-		columns[visibleCol] = ui.TableColumn{Title: title, ID: col.Name, Width: 180, MinWidth: 70, MaxWidth: 640, Sortable: true, Align: align}
+		columns = append(columns, ui.TableColumn{
+			Title:    col.Name,
+			ID:       col.Name,
+			Width:    180,
+			MinWidth: 70,
+			MaxWidth: 640,
+			Sortable: true,
+			Align:    ui.Start,
+		})
 	}
 	if layout, ok := tab.layouts[node.Key]; ok {
 		tab.TableState.Columns = layout
@@ -52,10 +55,36 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 	tab.TableState.Selection = &tab.selection
 	tab.TableState.CellSelect = true
 	tab.TableState.VirtualColumns = true
+	tab.TableState.RowHeight = 30
+	tab.TableState.CellsStyle = ui.CellsStyle{
+		Cell:     t.Accent,
+		CellText: t.AccentText,
+		Row:      t.Accent.Alpha(0.12),
+		Stripe:   t.Text.Alpha(0.04),
+	}
 	tab.TableState.Sort = &tab.sort
-	tab.TableState.HeaderMenu = func(m *ui.Menu, col int) {
-		if col >= 0 && col < len(realColumns) {
-			real := realColumns[col]
+	tab.TableState.HeaderCell = func(_ ui.Element, colIdx int) {
+		dataIdx := colIdx - 1
+		if dataIdx < 0 || dataIdx >= len(realColumns) {
+			return
+		}
+		col := node.Columns[realColumns[dataIdx]]
+		ui.Row(c).AlignItems(ui.Center).Gap(5).Margin(0, 0, 0, 6).Children(func() {
+			if col.IsPK {
+				ui.Text(c, "PK").FontSize(10).Bold().TextColor(t.Accent).SingleLine()
+			}
+			if foreignKeyForColumn(tab, col.Name) != nil {
+				ui.Text(c, "FK").FontSize(10).Bold().TextColor(t.Warning).SingleLine()
+			}
+			if col.DBType != "" {
+				ui.Text(c, col.DBType).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			}
+		})
+	}
+	tab.TableState.HeaderMenu = func(m *ui.Menu, colIdx int) {
+		dataIdx := colIdx - 1
+		if dataIdx >= 0 && dataIdx < len(realColumns) {
+			real := realColumns[dataIdx]
 			name := node.Columns[real].Name
 			visibleCount := len(realColumns)
 			if m.Item("Hide \"" + name + "\"").Disabled(visibleCount <= 1).Chosen() {
@@ -85,7 +114,12 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 	}
 	total := tab.totalRows
 	justStartedEdit := false
-	table := ui.Table(c.Key("grid-"+node.Key), &tab.TableState, columns, total, func(row, visibleCol int) {
+	table := ui.Table(c.Key("grid-"+node.Key), &tab.TableState, columns, total, func(row, tableCol int) {
+		if tableCol == 0 {
+			ui.Text(c, strconv.Itoa(row+1)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			return
+		}
+		visibleCol := tableCol - 1
 		if visibleCol < 0 || visibleCol >= len(realColumns) {
 			return
 		}
@@ -94,16 +128,11 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 			u.renderInlineEditor(c, tab, node.Columns[col])
 			return
 		}
-		cell := ui.Box(c).Fill().Margin(-t.Space(1.5), -t.Space(2.5)).Background(func() ui.Color {
-			if row%2 == 1 {
-				return t.Surface
-			}
-			return t.Background
-		}()).Children(func() {
+		cell := ui.Box(c).Fill().Children(func() {
 			if rowData, ok := tab.rows[row]; ok && col < len(rowData) {
 				if rowData[col] == nil {
 					nullColor := t.TextMuted
-					if tab.TableState.CellSelected(row, visibleCol) && tab.TableState.Emphasized(c) {
+					if tab.TableState.CellSelected(row, tableCol) && tab.TableState.Emphasized(c) {
 						nullColor = t.AccentText
 					}
 					ui.Text(c, "NULL").Italic().TextColor(nullColor).SingleLine()
@@ -116,7 +145,6 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 				}
 				return
 			}
-			ui.Text(c, "Loading…").SingleLine().TextColor(t.TextMuted)
 		}).ContextMenu(func(m *ui.Menu) {
 			u.buildCellContextMenu(c, m, tab, row, col)
 		})

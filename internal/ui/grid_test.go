@@ -122,7 +122,7 @@ func TestGridHeaderSortTriggersService(t *testing.T) {
 	if err := tester.Click("users"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("name · TEXT"); err != nil {
+	if err := tester.Click("name"); err != nil {
 		t.Fatalf("click name header: %v", err)
 	}
 	if sorted != "name" {

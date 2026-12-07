@@ -118,7 +118,7 @@ func TestHiddenColumnsKeepGridIndexesAndCanBeRestored(t *testing.T) {
 	if err := tester.Click("users"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.RightClick("name · TEXT"); err != nil {
+	if err := tester.RightClick("name"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.ChooseMenuItem(`Hide "name"`); err != nil {
@@ -141,7 +141,7 @@ func TestHiddenColumnsKeepGridIndexesAndCanBeRestored(t *testing.T) {
 	if updatedColumn != "score" {
 		t.Fatalf("editing visible second column updated %q, want score", updatedColumn)
 	}
-	if err := tester.RightClick("score · INTEGER"); err != nil {
+	if err := tester.RightClick("score"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.ChooseMenuItem(`Show "name"`); err != nil {
