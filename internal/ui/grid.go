@@ -128,6 +128,12 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 		if table.Shortcut(ui.Shift|ui.Cmd, ui.KeyC) {
 			u.copySelectedRowsTSV(c, tab)
 		}
+		if table.Shortcut(ui.Shift|ui.Cmd, ui.KeyJ) {
+			u.copyRows(c, tab, tab.selected, "json")
+		}
+		if table.Shortcut(ui.Shift|ui.Cmd, ui.KeyI) {
+			u.copyRows(c, tab, tab.selected, "sql")
+		}
 		if table.Shortcut(ui.Cmd, ui.KeyC) {
 			u.copyFocusedCell(c, tab)
 		}

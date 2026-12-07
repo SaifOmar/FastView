@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -30,7 +31,21 @@ func (u *UI) renderConsole(c *ui.Context, tab *TabState) {
 				if ui.PrimaryButton(c, "Run").Disabled(tab.queryRunning).Tooltip("Run query (Cmd+Enter)").Clicked() {
 					u.runQuery(c, tab)
 				}
+				if ui.Button(c, "History").Clicked() {
+					tab.historyOpen = !tab.historyOpen
+				}
+				if tab.queryFinal && len(tab.queryColumns) > 0 {
+					if ui.Button(c, "Export CSV").Clicked() {
+						u.exportQuery(c, tab, "csv")
+					}
+					if ui.Button(c, "Export JSON").Clicked() {
+						u.exportQuery(c, tab, "json")
+					}
+				}
 			})
+			if tab.historyOpen {
+				u.renderQueryHistory(c, tab)
+			}
 			if tab.readOnlyWarning != "" {
 				ui.Text(c, tab.readOnlyWarning).FontSize(12).TextColor(theme.Warning).Padding(4, 8)
 			}
@@ -42,6 +57,49 @@ func (u *UI) renderConsole(c *ui.Context, tab *TabState) {
 	}, func() {
 		u.renderQueryResults(c, tab)
 	}).Fill()
+}
+
+func (u *UI) renderQueryHistory(c *ui.Context, tab *TabState) {
+	ui.Column(c).FillWidth().Padding(8).Gap(4).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "Recent queries").Bold()
+			ui.Spacer(c)
+			if ui.Button(c, "Clear").Clicked() {
+				tab.queryHistory = nil
+			}
+		})
+		for i, entry := range tab.queryHistory {
+			label := fmt.Sprintf("%s · %d rows", entry.SQL, entry.Rows)
+			if ui.Button(c.Key(fmt.Sprintf("history-%d", i)), label).FillWidth().Clicked() {
+				tab.QueryEditor.Buffer.Set(entry.SQL)
+				tab.historyOpen = false
+			}
+		}
+	})
+}
+
+func (u *UI) exportQuery(c *ui.Context, tab *TabState, format string) {
+	rows := make([][]*string, 0, len(tab.queryRows))
+	indices := make([]int, 0, len(tab.queryRows))
+	for i := range tab.queryRows {
+		indices = append(indices, i)
+	}
+	sort.Ints(indices)
+	for _, i := range indices {
+		rows = append(rows, tab.queryRows[i])
+	}
+	path, err := u.svc.ExportQueryResult("query-results", format, tab.queryColumns, rows)
+	if err != nil {
+		u.setStatus(err.Error(), true)
+		c.Toast(err.Error())
+		return
+	}
+	if path == "" {
+		return
+	}
+	msg := "Exported query results to " + path
+	u.setStatus(msg, false)
+	c.Toast(msg)
 }
 
 func (u *UI) renderQueryResults(c *ui.Context, tab *TabState) {

@@ -8,6 +8,8 @@ package main
 
 import (
 	"context"
+	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -43,7 +45,7 @@ type App struct {
 	// which is how the tests observe a session's output.
 	onEvent    func(name string, payload any)
 	openDialog func() (string, error)
-	saveDialog func(table string) (string, error)
+	saveDialog func(defaultName string) (string, error)
 }
 
 // RowRef addresses one row by its primary key, for a delete.
@@ -159,19 +161,21 @@ func (a *App) OpenFileDialog() (string, error) {
 	return paths[0], nil
 }
 
-// PickExportPath asks where to write the CSV, defaulting to the table's name in
-// the directory last used for an export.
-func (a *App) pickExportPath(table string) (string, error) {
+// SaveExportFile asks where to write an export in the directory last used.
+func (a *App) SaveExportFile(defaultName string, ext string) (string, error) {
 	if a.saveDialog != nil {
-		return a.saveDialog(table)
+		return a.saveDialog(defaultName)
 	}
+	ext = strings.TrimPrefix(ext, ".")
 	return mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Parent: a.window, Title: "Export to CSV",
-		DefaultPath: filepath.Join(a.config.Window().LastDir, table+".csv"),
-		Filters:     []mygo.FileFilter{{Name: "CSV", Extensions: []string{"csv"}}},
+		Parent: a.window, Title: "Export to " + strings.ToUpper(ext),
+		DefaultPath: filepath.Join(a.config.Window().LastDir, defaultName+"."+ext),
+		Filters:     []mygo.FileFilter{{Name: strings.ToUpper(ext), Extensions: []string{ext}}},
 		ButtonLabel: "Export",
 	})
 }
+
+func (a *App) pickExportPath(table string) (string, error) { return a.SaveExportFile(table, "csv") }
 
 // OpenSQLite connects read-write and adds a tab. The file must exist: the DSN
 // pins mode=rw precisely so a mistyped path fails instead of creating an empty
@@ -460,6 +464,69 @@ func (a *App) ExportCSV(id, table string, only [][]*string) (string, error) {
 	}
 	if err := s.ExportCSV(path, rows); err != nil {
 		return "", err
+	}
+	return path, nil
+}
+
+func (a *App) ExportQueryResult(defaultName, format string, cols []core.WireColumn, rows [][]*string) (string, error) {
+	format = strings.ToLower(format)
+	if format != "csv" && format != "json" {
+		return "", fmt.Errorf("unsupported export format %q", format)
+	}
+	path, err := a.SaveExportFile(defaultName, format)
+	if err != nil || path == "" {
+		return "", err
+	}
+	if err := a.config.SetLastDir(filepath.Dir(path)); err != nil {
+		return "", fmt.Errorf("could not save export directory: %w", err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if format == "csv" {
+		w := csv.NewWriter(f)
+		header := make([]string, len(cols))
+		for i := range cols {
+			header[i] = cols[i].Name
+		}
+		if err := w.Write(header); err != nil {
+			return "", err
+		}
+		for _, row := range rows {
+			record := make([]string, len(cols))
+			for i := range cols {
+				if i < len(row) && row[i] != nil {
+					record[i] = *row[i]
+				}
+			}
+			if err := w.Write(record); err != nil {
+				return "", err
+			}
+		}
+		w.Flush()
+		if err := w.Error(); err != nil {
+			return "", err
+		}
+	} else {
+		objects := make([]map[string]any, 0, len(rows))
+		for _, row := range rows {
+			obj := make(map[string]any, len(cols))
+			for i, col := range cols {
+				if i >= len(row) || row[i] == nil {
+					obj[col.Name] = nil
+				} else {
+					obj[col.Name] = *row[i]
+				}
+			}
+			objects = append(objects, obj)
+		}
+		enc := json.NewEncoder(f)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(objects); err != nil {
+			return "", err
+		}
 	}
 	return path, nil
 }

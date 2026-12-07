@@ -79,6 +79,74 @@ func TestQueryRunReturnsImmediateError(t *testing.T) {
 	}
 }
 
+func TestQueryHistoryAndResultExports(t *testing.T) {
+	exports := make([]string, 0, 2)
+	svc := &testService{}
+	svc.runQuery = func(id, sql string) error {
+		svc.onEvent(core.EventColumns, core.WireColumns{Session: id, Columns: []core.WireColumn{{Name: "answer"}}})
+		svc.onEvent(core.EventStream, core.WireStream{Session: id, Gen: 1, Reason: core.ReasonQuery, Replace: true})
+		svc.onEvent(core.EventPage, core.WirePage{Session: id, Gen: 1, Rows: [][]*string{{strptr(sql)}}, Final: true})
+		return nil
+	}
+	svc.exportQuery = func(_ string, format string, cols []core.WireColumn, rows [][]*string) (string, error) {
+		exports = append(exports, format)
+		if len(cols) != 1 || len(rows) != 1 {
+			t.Fatalf("export content: %v %v", cols, rows)
+		}
+		return "/tmp/query." + format, nil
+	}
+	u, tester := connectedTester(t, svc)
+	if err := tester.Click("Query"); err != nil {
+		t.Fatal(err)
+	}
+	tab := u.activeTab()
+	tab.QueryEditor.Buffer.Set("SELECT first")
+	if err := tester.Click("Run"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	tab.QueryEditor.Buffer.Set("SELECT second")
+	if err := tester.Click("Run"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("History"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("SELECT first · 1 rows") {
+		t.Fatalf("history missing: %v", tester.Texts())
+	}
+	if err := tester.Click("SELECT first · 1 rows"); err != nil {
+		t.Fatal(err)
+	}
+	if tab.QueryEditor.Buffer.String() != "SELECT first" {
+		t.Fatalf("loaded query = %q", tab.QueryEditor.Buffer.String())
+	}
+	tab.QueryEditor.Buffer.Set("SELECT second")
+	if err := tester.Click("Run"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Export CSV"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Export JSON"); err != nil {
+		t.Fatal(err)
+	}
+	if len(exports) != 2 || exports[0] != "csv" || exports[1] != "json" {
+		t.Fatalf("exports = %v", exports)
+	}
+	if err := tester.Click("History"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Clear"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tab.queryHistory) != 0 {
+		t.Fatalf("history not cleared: %v", tab.queryHistory)
+	}
+}
+
 func TestCSVExportShortcutAndButton(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

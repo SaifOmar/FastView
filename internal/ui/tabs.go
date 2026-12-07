@@ -65,6 +65,8 @@ type TabState struct {
 	querySelected   int
 	querySelection  ui.Selection[int]
 	querySplit      float32
+	queryHistory    []queryHistoryEntry
+	historyOpen     bool
 	structure       core.TableStructure
 	structureKey    string
 	structureError  string
@@ -72,6 +74,12 @@ type TabState struct {
 	schemaRequest   int
 	structureEditor editor.State
 	structTable     ui.ListState
+}
+
+type queryHistoryEntry struct {
+	SQL  string
+	At   time.Time
+	Rows int
 }
 
 func (t *TabState) connected() bool {

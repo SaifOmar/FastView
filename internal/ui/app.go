@@ -39,6 +39,7 @@ type Service interface {
 	DeleteRows(sessionID string, refs []core.RowRef) (int, error)
 	RunQuery(sessionID, sql string) error
 	ExportCSV(sessionID, table string, selectedRows [][]*string) (string, error)
+	ExportQueryResult(defaultName, format string, columns []core.WireColumn, rows [][]*string) (string, error)
 }
 
 type UI struct {
@@ -221,6 +222,9 @@ func (u *UI) handleEvent(name string, payload any) {
 				if page.Final {
 					tab.queryTotal = page.Offset + len(page.Rows)
 					tab.queryFinal = true
+					if len(tab.queryHistory) > 0 {
+						tab.queryHistory[0].Rows = tab.queryTotal
+					}
 				} else if page.Loaded > tab.queryTotal {
 					tab.queryTotal = page.Loaded
 				}
@@ -413,6 +417,19 @@ func (u *UI) runQuery(c *ui.Context, tab *TabState) {
 		tab.queryRunning = false
 		tab.queryError = err.Error()
 		u.setStatus(err.Error(), true)
+	} else {
+		sql := tab.QueryEditor.Buffer.String()
+		entries := make([]queryHistoryEntry, 0, len(tab.queryHistory)+1)
+		entries = append(entries, queryHistoryEntry{SQL: sql, At: time.Now()})
+		for _, entry := range tab.queryHistory {
+			if entry.SQL != sql {
+				entries = append(entries, entry)
+			}
+		}
+		if len(entries) > 50 {
+			entries = entries[:50]
+		}
+		tab.queryHistory = entries
 	}
 	c.Invalidate()
 }

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -591,6 +593,78 @@ func formatTSVRows(rows [][]*string) string {
 	return strings.Join(lines, "\n")
 }
 
+func formatRowsJSON(cols []core.WireColumn, rows [][]*string) string {
+	objects := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		obj := make(map[string]any, len(cols))
+		for i, col := range cols {
+			if i >= len(row) || row[i] == nil {
+				obj[col.Name] = nil
+			} else {
+				obj[col.Name] = *row[i]
+			}
+		}
+		objects = append(objects, obj)
+	}
+	b, _ := json.MarshalIndent(objects, "", "  ")
+	return string(b)
+}
+
+func formatRowsSQLInsert(tableName string, cols []core.WireColumn, rows [][]*string) string {
+	quote := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+	columnNames := make([]string, len(cols))
+	for i, col := range cols {
+		columnNames[i] = quote(col.Name)
+	}
+	statements := make([]string, 0, len(rows))
+	for _, row := range rows {
+		values := make([]string, len(cols))
+		for i, col := range cols {
+			if i >= len(row) || row[i] == nil {
+				values[i] = "NULL"
+			} else if col.Encoding == core.EncBase64 {
+				data, err := base64.StdEncoding.DecodeString(*row[i])
+				if err == nil {
+					values[i] = "X'" + fmt.Sprintf("%x", data) + "'"
+				} else {
+					values[i] = "X''"
+				}
+			} else {
+				values[i] = "'" + strings.ReplaceAll(*row[i], "'", "''") + "'"
+			}
+		}
+		statement := "INSERT INTO " + quote(tableName) + " (" + strings.Join(columnNames, ", ") + ") VALUES (" + strings.Join(values, ", ") + ");"
+		statements = append(statements, statement)
+	}
+	return strings.Join(statements, "\n")
+}
+
+func (u *UI) copyRows(c *ui.Context, tab *TabState, fallback int, format string) {
+	indices := selectedRowIndices(tab)
+	if len(indices) == 0 {
+		indices = []int{fallback}
+	}
+	rows := make([][]*string, 0, len(indices))
+	for _, idx := range indices {
+		if row, ok := tab.rows[idx]; ok {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	text := formatRowsJSON(tab.activeNode.Columns, rows)
+	label := "JSON"
+	if format == "sql" {
+		text = formatRowsSQLInsert(tab.activeNode.Name, tab.activeNode.Columns, rows)
+		label = "SQL INSERT"
+	}
+	c.WriteClipboard(text)
+	msg := "Copied rows as " + label
+	u.setStatus(msg, false)
+	c.Toast(msg)
+}
+
 func (u *UI) buildCellContextMenu(c *ui.Context, m *ui.Menu, tab *TabState, row, col int) {
 	node := tab.activeNode
 	_, rowLoaded := tab.rows[row]
@@ -618,6 +692,12 @@ func (u *UI) buildCellContextMenu(c *ui.Context, m *ui.Menu, tab *TabState, row,
 			tab.selected = row
 		}
 		u.copySelectedRowsTSV(c, tab)
+	}
+	if m.Item("Copy as JSON").Disabled(!rowLoaded).Chosen() {
+		u.copyRows(c, tab, row, "json")
+	}
+	if m.Item("Copy as SQL INSERT").Disabled(!rowLoaded).Chosen() {
+		u.copyRows(c, tab, row, "sql")
 	}
 	m.Separator()
 	if m.Item("Insert Row").Disabled(!node.Writable || len(node.Columns) == 0).Shortcut(ui.Cmd, ui.KeyI).Chosen() {

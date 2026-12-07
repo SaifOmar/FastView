@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	uitest "github.com/egoist/mygo/ui"
@@ -81,6 +82,33 @@ func TestGridHeaderSortTriggersService(t *testing.T) {
 	}
 	if sorted != "name" {
 		t.Fatalf("sort request = %q, want name", sorted)
+	}
+}
+
+func TestGridContextMenuCopiesRowsAsJSONAndSQL(t *testing.T) {
+	u, tester := connectedTester(t, &testService{})
+	if err := tester.Click("users"); err != nil {
+		t.Fatal(err)
+	}
+	u.activeTab().rows[0] = []*string{strptr("1"), strptr("O'Reilly")}
+	tester.Frame()
+	if err := tester.RightClick("O'Reilly"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Copy as JSON"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tester.Clipboard(), `"name": "O'Reilly"`) {
+		t.Fatalf("JSON clipboard = %q", tester.Clipboard())
+	}
+	if err := tester.RightClick("O'Reilly"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Copy as SQL INSERT"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tester.Clipboard(), `VALUES ('1', 'O''Reilly');`) {
+		t.Fatalf("SQL clipboard = %q", tester.Clipboard())
 	}
 }
 
