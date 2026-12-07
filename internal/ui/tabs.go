@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -39,6 +40,7 @@ type TabState struct {
 	loading         bool
 	loadError       string
 	filterText      string
+	sidebarFilter   string
 	filter          string
 	filterError     string
 	statusText      string
@@ -204,39 +206,57 @@ func (u *UI) closeTab(id string) {
 func (u *UI) renderTabBar(c *ui.Context) {
 	t := c.Theme()
 	var closeID string
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(6, 12).Background(t.Surface).Children(func() {
-		for _, tab := range u.tabs {
-			active := tab.id == u.activeTabID
-			bg := t.Background
-			border := t.Border
-			if active {
-				bg = t.SurfacePressed
-				border = t.Accent
-			}
-			dot := t.TextMuted
-			if tab.connected() {
-				dot = t.Success
-			}
-			ui.Row(c.Key(tab.id)).AlignItems(ui.Center).Gap(4).Padding(4, 8).Radius(6).Background(bg).Border(1, border).Children(func() {
-				btn := ui.ButtonBase(c).Label(tab.title).Padding(2, 4).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Box(c).Size(8, 8).Radius(4).Background(dot)
-						txt := ui.Text(c, tab.title).FontSize(13)
-						if active {
-							txt.Bold()
+	ui.Row(c).FillWidth().Height(42).AlignItems(ui.Center).Gap(8).Padding(4, 12).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		ui.Text(c, "FastView").FontSize(14).Bold()
+		ui.Divider(c).Height(20)
+		ui.ScrollHorizontal(c).Grow(1).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+				for _, tab := range u.tabs {
+					active := tab.id == u.activeTabID
+					bg := t.Background
+					if active {
+						bg = t.SurfacePressed
+					}
+					dot := t.TextMuted
+					if tab.connected() {
+						dot = t.Success
+					}
+					ui.Row(c.Key(tab.id)).AlignItems(ui.Center).Gap(4).Padding(3, 8).Radius(6).Background(bg).Children(func() {
+						btn := ui.ButtonBase(c).Label(tab.title).Padding(2, 4).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+								ui.Box(c).Size(8, 8).Radius(4).Background(dot)
+								txt := ui.Text(c, tab.title).FontSize(13)
+								if active {
+									txt.Bold()
+								}
+							})
+						})
+						if btn.Clicked() {
+							u.activeTabID = tab.id
+						}
+						if ui.Button(c, "×").Label("Close "+tab.title).Padding(2, 6).Clicked() {
+							closeID = tab.id
 						}
 					})
-				})
-				if btn.Clicked() {
-					u.activeTabID = tab.id
-				}
-				if ui.Button(c, "×").Label("Close "+tab.title).Padding(2, 6).Clicked() {
-					closeID = tab.id
 				}
 			})
-		}
+		})
 		if ui.Button(c, "+").Tooltip("New tab (Ctrl+O)").Clicked() {
 			u.newConnectTab()
+		}
+		ui.Divider(c).Height(20)
+		selectedTheme := 0
+		switch u.svc.ThemePreference() {
+		case "light":
+			selectedTheme = 1
+		case "dark":
+			selectedTheme = 2
+		}
+		if ui.Segmented(c, &selectedTheme, "System", "Light", "Dark").Label("Theme").Clicked() {
+			themes := []string{"system", "light", "dark"}
+			theme := themes[selectedTheme]
+			u.svc.SetThemePreference(theme)
+			mygo.Theme.SetSource(themeSource(theme))
 		}
 	})
 	if closeID != "" {

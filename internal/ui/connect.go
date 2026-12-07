@@ -32,10 +32,16 @@ func (u *UI) renderConnectView(c *ui.Context, tab *TabState) {
 	t := c.Theme()
 
 	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(640).Gap(16).Children(func() {
-				u.renderSQLiteCard(c, tab, t)
-				u.renderPostgresCard(c, tab, t)
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(28).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(1100).Gap(20).Children(func() {
+				ui.Column(c).Gap(4).Children(func() {
+					ui.Text(c, "Connect to a Database").FontSize(24).Bold()
+					ui.Text(c, "Open a local SQLite file or connect to a PostgreSQL database.").TextColor(t.TextMuted)
+				})
+				ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(16).Children(func() {
+					ui.Box(c).Grow(1).Children(func() { u.renderSQLiteCard(c, tab, t) })
+					ui.Box(c).Grow(1).Children(func() { u.renderPostgresCard(c, tab, t) })
+				})
 			})
 		})
 	})

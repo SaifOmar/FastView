@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -20,25 +21,33 @@ func (u *UI) renderSidebar(c *ui.Context, tab *TabState) {
 			views = append(views, node)
 		}
 	}
-	ui.Column(c).Fill().Padding(8).Gap(10).Children(func() {
+	ui.Column(c).Fill().Padding(8).Gap(8).Background(t.Surface).Children(func() {
+		ui.TextInput(c, &tab.sidebarFilter).Placeholder("Filter tables…").FillWidth()
 		ui.Scroll(c).Fill().Children(func() {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				u.renderNodeGroup(c, tab, "Tables", tables, t)
-				u.renderNodeGroup(c, tab, "Views", views, t)
+				u.renderNodeGroup(c, tab, "TABLES", tables, "T", t)
+				u.renderNodeGroup(c, tab, "VIEWS", views, "V", t)
 			})
 		})
 	})
 }
 
-func (u *UI) renderNodeGroup(c *ui.Context, tab *TabState, title string, nodes []core.WireNode, t *ui.Theme) {
-	if len(nodes) == 0 {
+func (u *UI) renderNodeGroup(c *ui.Context, tab *TabState, title string, nodes []core.WireNode, badge string, t *ui.Theme) {
+	filtered := make([]core.WireNode, 0, len(nodes))
+	query := strings.ToLower(strings.TrimSpace(tab.sidebarFilter))
+	for _, node := range nodes {
+		if strings.Contains(strings.ToLower(node.Name), query) || strings.Contains(strings.ToLower(node.Schema), query) {
+			filtered = append(filtered, node)
+		}
+	}
+	if len(filtered) == 0 && query != "" {
 		return
 	}
 	ui.Column(c).FillWidth().Gap(3).Children(func() {
-		ui.Text(c, title).FontSize(12).Bold().TextColor(t.TextMuted)
-		for _, node := range nodes {
+		ui.Text(c, fmt.Sprintf("%s (%d)", title, len(filtered))).FontSize(11).Bold().TextColor(t.TextMuted).Padding(4, 4)
+		for i, node := range filtered {
 			active := tab.activeKey == node.Key
-			bg := t.Background
+			bg := t.Surface
 			if active {
 				bg = t.SurfacePressed
 			}
@@ -47,13 +56,31 @@ func (u *UI) renderNodeGroup(c *ui.Context, tab *TabState, title string, nodes [
 				label = node.Schema + "." + node.Name
 			}
 			meta := ""
-			if node.EstRows >= 0 {
+			if node.EstRows > 0 {
 				meta = fmt.Sprintf("%d rows", node.EstRows)
 			}
-			if ui.Button(c, label).FillWidth().Background(bg).Tooltip(meta).Clicked() {
+			btn := ui.ButtonBase(c.Key(fmt.Sprintf("node-%s-%d", title, i))).Label(label).FillWidth().Padding(5, 6).Radius(5).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Children(func() {
+					accent := ui.Transparent
+					if active {
+						accent = t.Accent
+					}
+					ui.Box(c).Size(2, 18).Radius(1).Background(accent)
+					ui.Text(c, badge).Font("monospace").FontSize(11).TextColor(t.TextMuted).Padding(2, 4).Radius(3).Background(t.Background)
+					ui.Text(c, label).SingleLine().Ellipsis("…").Grow(1)
+					if meta != "" {
+						ui.Text(c, meta).FontSize(10).TextColor(t.TextMuted).SingleLine()
+					}
+				})
+			})
+			if btn.Hovered() {
+				btn.Background(t.SurfacePressed)
+			} else {
+				btn.Background(bg)
+			}
+			if btn.Clicked() {
 				u.selectNode(tab, node)
 			}
-			ui.Text(c, meta).FontSize(11).TextColor(t.TextMuted).Padding(2, 8)
 		}
 	})
 }

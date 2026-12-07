@@ -27,8 +27,10 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 	canDelete := node.Writable && node.PKCol != "" && len(delRows) > 0
 	canViewCell := hasRow && focusedCol >= 0 && focusedCol < len(node.Columns)
 
-	ui.Column(c).FillWidth().Gap(4).Padding(6, 8).Children(func() {
+	ui.Column(c).FillWidth().Gap(4).Padding(5, 8).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Segmented(c, &tab.mode, "Data", "Query").Label("View")
+			ui.Divider(c).Height(20)
 			ui.Text(c, label).Bold().SingleLine()
 			ui.Text(c, pageInfo).TextColor(t.TextMuted).SingleLine()
 			ui.Spacer(c)
@@ -61,8 +63,8 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 			}
 		})
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "WHERE").TextColor(t.TextMuted)
-			in := ui.TextInput(c, &tab.filterText).Ref(&tab.filterHandle).Placeholder("e.g. price > 10 AND name LIKE 'a%'").Grow(1)
+			ui.Text(c, "WHERE").Font("monospace").FontSize(12).TextColor(t.TextMuted)
+			in := ui.TextInput(c, &tab.filterText).Ref(&tab.filterHandle).Placeholder("Filter rows…").Grow(1)
 			in.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
 					tab.filterText = tab.filter

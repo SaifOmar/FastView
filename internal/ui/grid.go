@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"fastview/internal/core"
@@ -12,7 +14,19 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 	node := tab.activeNode
 	columns := make([]ui.TableColumn, len(node.Columns))
 	for i, col := range node.Columns {
-		columns[i] = ui.TableColumn{Title: col.Name, ID: col.Name, Width: 180, MinWidth: 70, MaxWidth: 640, Sortable: true}
+		title := col.Name
+		if col.IsPK {
+			title += " · PK"
+		}
+		if col.DBType != "" {
+			title += " · " + col.DBType
+		}
+		align := ui.Start
+		typ := strings.ToUpper(col.DBType)
+		if strings.Contains(typ, "INT") || strings.Contains(typ, "REAL") || strings.Contains(typ, "NUM") || strings.Contains(typ, "DECIMAL") || strings.Contains(typ, "FLOAT") {
+			align = ui.End
+		}
+		columns[i] = ui.TableColumn{Title: title, ID: col.Name, Width: 180, MinWidth: 70, MaxWidth: 640, Sortable: true, Align: align}
 	}
 	if layout, ok := tab.layouts[node.Key]; ok {
 		tab.TableState.Columns = layout
@@ -37,7 +51,12 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 			u.renderInlineEditor(c, tab, node.Columns[col])
 			return
 		}
-		cell := ui.Box(c).FillWidth().Children(func() {
+		cell := ui.Box(c).FillWidth().Background(func() ui.Color {
+			if row%2 == 1 {
+				return t.Surface
+			}
+			return t.Background
+		}()).Children(func() {
 			if rowData, ok := tab.rows[row]; ok && col < len(rowData) {
 				if rowData[col] == nil {
 					nullColor := t.TextMuted
@@ -48,7 +67,10 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 					return
 				}
 				value := formatGridCell(rowData[col], colMeta(node, col))
-				ui.Text(c, value).SingleLine().Ellipsis("…")
+				txt := ui.Text(c, value).SingleLine().Ellipsis("…")
+				if colMeta(node, col).Encoding == core.EncBase64 {
+					txt.Font("monospace").FontSize(12)
+				}
 				return
 			}
 			ui.Text(c, "Loading…").SingleLine().TextColor(t.TextMuted)

@@ -325,19 +325,7 @@ func (u *UI) View(c *ui.Context) {
 	tab := u.activeTab()
 
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Padding(10, 16).Children(func() {
-			ui.Text(c, "FastView").FontSize(18).Bold()
-			ui.Spacer(c)
-			for _, theme := range []string{"system", "light", "dark"} {
-				if ui.Button(c, theme).Clicked() {
-					u.svc.SetThemePreference(theme)
-					mygo.Theme.SetSource(themeSource(theme))
-				}
-			}
-		})
-
 		u.renderTabBar(c)
-		ui.Divider(c)
 
 		ui.Box(c).Fill().Children(func() {
 			if tab != nil {
@@ -350,7 +338,6 @@ func (u *UI) View(c *ui.Context) {
 			}
 		})
 
-		ui.Divider(c)
 		u.renderStatusBar(c, tab, t)
 	})
 }
@@ -363,7 +350,11 @@ func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
 		u.renderSidebar(c, tab)
 	}, func() {
 		ui.Column(c).Fill().Children(func() {
-			ui.Segmented(c, &tab.mode, "Data", "Query").Label("View").Padding(6, 8)
+			if tab.mode == 1 || tab.activeKey == "" {
+				ui.Row(c).FillWidth().Padding(5, 8).Background(c.Theme().Surface).Children(func() {
+					ui.Segmented(c, &tab.mode, "Data", "Query").Label("View")
+				})
+			}
 			if tab.mode == 1 {
 				u.renderConsole(c, tab)
 				return
@@ -431,10 +422,11 @@ func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
 		rightText = fmt.Sprintf("%s · %s", tab.driver, tab.title)
 	}
 
-	ui.Row(c).FillWidth().Padding(8, 16).Children(func() {
+	ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Gap(10).Padding(3, 12).Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Text(c, leftText).TextColor(leftColor)
 		ui.Spacer(c)
-		ui.Text(c, rightText).TextColor(t.TextMuted)
+		ui.Text(c, rightText).TextColor(t.TextMuted).Padding(2, 6).Radius(4).Background(t.Background)
+		ui.Text(c, "Ctrl+O New Tab · Ctrl+F Filter · Ctrl+E Export").FontSize(11).TextColor(t.TextMuted)
 	})
 }
 

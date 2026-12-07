@@ -93,7 +93,7 @@ func TestTabsOpenSwitchAndClose(t *testing.T) {
 	u := New(svc)
 	tester := uitest.NewTester(u.View, 1000, 800)
 
-	if !tester.HasText("chinook.db") || !tester.HasText("Tables") || !tester.HasText("tracks") {
+	if !tester.HasText("chinook.db") || !tester.HasText("TABLES") || !tester.HasText("tracks") {
 		t.Fatalf("expected connected schema sidebar for chinook.db, got texts: %v", tester.Texts())
 	}
 
@@ -118,7 +118,7 @@ func TestTabsOpenSwitchAndClose(t *testing.T) {
 	if err := tester.Click("chinook.db"); err != nil {
 		t.Fatalf("Click chinook.db tab: %v", err)
 	}
-	if !tester.HasText("Tables") || !tester.HasText("tracks") {
+	if !tester.HasText("TABLES") || !tester.HasText("tracks") {
 		t.Fatal("switching back to chinook.db did not show connected body")
 	}
 
