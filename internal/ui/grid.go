@@ -116,7 +116,9 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 	justStartedEdit := false
 	table := ui.Table(c.Key("grid-"+node.Key), &tab.TableState, columns, total, func(row, tableCol int) {
 		if tableCol == 0 {
-			ui.Text(c, strconv.Itoa(row+1)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			ui.Row(c).Fill().AlignItems(ui.Center).Justify(ui.End).Children(func() {
+				ui.Text(c, strconv.Itoa(row+1)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			})
 			return
 		}
 		visibleCol := tableCol - 1
@@ -128,7 +130,7 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 			u.renderInlineEditor(c, tab, node.Columns[col])
 			return
 		}
-		cell := ui.Box(c).Fill().Children(func() {
+		cell := ui.Row(c).Fill().AlignItems(ui.Center).Children(func() {
 			if rowData, ok := tab.rows[row]; ok && col < len(rowData) {
 				if rowData[col] == nil {
 					nullColor := t.TextMuted
