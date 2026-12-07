@@ -111,7 +111,5 @@ func (u *UI) selectNode(c *ui.Context, tab *TabState, node core.WireNode) {
 	tab.insert = insertState{}
 	tab.deleteConfirm = deleteState{}
 	tab.viewer = cellViewerState{}
-	if tab.mode == 2 {
-		u.loadStructure(c, tab)
-	}
+	u.loadStructure(c, tab)
 }

@@ -25,6 +25,7 @@ type TabState struct {
 	activeKey       string
 	activeNode      core.WireNode
 	layouts         map[string]ui.TableLayout
+	hiddenColumns   map[string]map[string]bool
 	sidebarWidth    float32
 	inspectorWidth  float32
 	inspectorOpen   bool
@@ -69,9 +70,10 @@ type TabState struct {
 	historyOpen     bool
 	structure       core.TableStructure
 	structureKey    string
+	structures      map[string]core.TableStructure
+	structureLoads  map[string]bool
 	structureError  string
 	schemaLoading   bool
-	schemaRequest   int
 	structureEditor editor.State
 	structTable     ui.ListState
 }
@@ -93,6 +95,9 @@ func (u *UI) createTab() *TabState {
 		title:          "New tab",
 		selected:       -1,
 		layouts:        make(map[string]ui.TableLayout),
+		hiddenColumns:  make(map[string]map[string]bool),
+		structures:     make(map[string]core.TableStructure),
+		structureLoads: make(map[string]bool),
 		sidebarWidth:   240,
 		inspectorWidth: 320,
 		rows:           make(map[int][]*string),

@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+
+	"fastview/internal/core"
 )
 
 func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
@@ -26,6 +28,15 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 	delRows := selectedRowIndices(tab)
 	canDelete := node.Writable && node.PKCol != "" && len(delRows) > 0
 	canViewCell := hasRow && focusedCol >= 0 && focusedCol < len(node.Columns)
+	var focusedFK *core.ForeignKeyInfo
+	var focusedFKValue *string
+	if canViewCell {
+		focusedFK = foreignKeyForColumn(tab, node.Columns[focusedCol].Name)
+		if row, ok := tab.rows[tab.selected]; ok && focusedCol < len(row) {
+			focusedFKValue = row[focusedCol]
+		}
+	}
+	hiddenCount := len(hiddenColumnNames(node, tab.hiddenColumns[node.Key]))
 
 	ui.Column(c).FillWidth().Gap(4).Padding(5, 8).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -33,6 +44,11 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 			ui.Divider(c).Height(20)
 			ui.Text(c, label).Bold().SingleLine()
 			ui.Text(c, pageInfo).TextColor(t.TextMuted).SingleLine()
+			if hiddenCount > 0 {
+				if ui.Button(c, fmt.Sprintf("%d hidden", hiddenCount)).Tooltip("Show all columns").Clicked() {
+					tab.hiddenColumns[node.Key] = make(map[string]bool)
+				}
+			}
 			ui.Spacer(c)
 			if tab.mode == 2 {
 				ui.Text(c, "Table structure").TextColor(t.TextMuted)
@@ -54,6 +70,12 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 				}
 				if ui.Button(c, "View Cell").Disabled(!canViewCell).Clicked() {
 					u.openCellViewer(tab, tab.selected, focusedCol)
+				}
+				if focusedFK != nil && focusedFKValue != nil {
+					label := fmt.Sprintf("Go to %s (%s = %s)", focusedFK.RefTable, focusedFK.RefColumn, *focusedFKValue)
+					if ui.Button(c, label).Clicked() {
+						u.jumpToForeignKey(c, tab, *focusedFK, focusedFKValue)
+					}
 				}
 				if tab.inspectorOpen {
 					if ui.PrimaryButton(c, "Inspector").Tooltip("Toggle row inspector (Enter)").Clicked() {

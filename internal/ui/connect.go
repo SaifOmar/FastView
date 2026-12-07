@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -14,19 +15,21 @@ import (
 var sslModes = []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
 
 type connectForm struct {
-	sqlitePath     string
-	sqliteErr      string
-	pgHost         string
-	pgPort         string
-	pgDatabase     string
-	pgUser         string
-	pgPassword     string
-	pgSSLMode      string
-	connectionName string
-	busy           bool
-	pgErr          string
-	testOK         bool
-	testMsg        string
+	sqlitePath      string
+	sqliteErr       string
+	pgHost          string
+	pgPort          string
+	pgDatabase      string
+	pgUser          string
+	pgPassword      string
+	pgSSLMode       string
+	pgConnectionURL string
+	pgPendingURL    string
+	connectionName  string
+	busy            bool
+	pgErr           string
+	testOK          bool
+	testMsg         string
 }
 
 func (u *UI) renderConnectView(c *ui.Context, tab *TabState) {
@@ -103,9 +106,53 @@ func (u *UI) renderSQLiteCard(c *ui.Context, tab *TabState, t *ui.Theme) {
 func (u *UI) renderPostgresCard(c *ui.Context, tab *TabState, t *ui.Theme) {
 	ui.Column(c).FillWidth().Gap(10).Padding(16).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Text(c, "Postgres").FontSize(16).Bold()
+		var parseURL func(string)
+		parseURL = func(raw string) {
+			params, password, ok := parsePostgresURL(raw)
+			if !ok {
+				return
+			}
+			tab.connect.pgHost = params.Host
+			tab.connect.pgPort = strconv.Itoa(params.Port)
+			tab.connect.pgDatabase = params.Database
+			tab.connect.pgUser = params.User
+			tab.connect.pgPassword = password
+			tab.connect.pgSSLMode = params.SSLMode
+			tab.connect.pgErr = ""
+		}
+		if tab.connect.pgPendingURL != "" {
+			parseURL(tab.connect.pgPendingURL)
+			tab.connect.pgPendingURL = ""
+		}
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			in := ui.TextInput(c, &tab.connect.pgConnectionURL).Label("Connection URL").Placeholder("postgres://user:pass@host:5432/db?sslmode=require").Disabled(tab.connect.busy).Grow(1).
+				OnPaste(func(raw string) bool {
+					trimmed := strings.TrimSpace(raw)
+					if strings.HasPrefix(strings.ToLower(trimmed), "postgres://") || strings.HasPrefix(strings.ToLower(trimmed), "postgresql://") {
+						tab.connect.pgPendingURL = raw
+					}
+					return false
+				})
+			if in.Changed() || in.Submitted() {
+				raw := strings.TrimSpace(tab.connect.pgConnectionURL)
+				if strings.HasPrefix(strings.ToLower(raw), "postgres://") || strings.HasPrefix(strings.ToLower(raw), "postgresql://") {
+					parseURL(raw)
+				}
+			}
+			if ui.Button(c, "Parse").Disabled(tab.connect.busy).Clicked() {
+				parseURL(tab.connect.pgConnectionURL)
+			}
+		})
 		ui.Form(c, func() {
 			ui.Field(c, "Host", func() {
-				ui.TextInput(c, &tab.connect.pgHost).Placeholder("localhost").Disabled(tab.connect.busy).FillWidth()
+				ui.TextInput(c, &tab.connect.pgHost).Placeholder("localhost").Disabled(tab.connect.busy).FillWidth().OnPaste(func(raw string) bool {
+					trimmed := strings.TrimSpace(raw)
+					if strings.HasPrefix(strings.ToLower(trimmed), "postgres://") || strings.HasPrefix(strings.ToLower(trimmed), "postgresql://") {
+						tab.connect.pgPendingURL = trimmed
+						return true
+					}
+					return false
+				})
 			})
 			ui.Field(c, "Port", func() {
 				ui.TextInput(c, &tab.connect.pgPort).Placeholder("5432").Disabled(tab.connect.busy).FillWidth()
@@ -173,6 +220,33 @@ func (u *UI) renderPostgresCard(c *ui.Context, tab *TabState, t *ui.Theme) {
 			})
 		}
 	})
+}
+
+func parsePostgresURL(raw string) (core.PostgresParams, string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Opaque != "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return core.PostgresParams{}, "", false
+	}
+	params := core.PostgresParams{Host: u.Hostname(), Port: 5432, SSLMode: "prefer"}
+	if u.User != nil {
+		params.User = u.User.Username()
+	}
+	password := ""
+	if u.User != nil {
+		password, _ = u.User.Password()
+	}
+	if sslMode := u.Query().Get("sslmode"); sslMode != "" {
+		params.SSLMode = sslMode
+	}
+	params.Database = strings.TrimPrefix(u.Path, "/")
+	if port := u.Port(); port != "" {
+		parsed, err := strconv.Atoi(port)
+		if err != nil || parsed <= 0 || parsed > 65535 {
+			return core.PostgresParams{}, "", false
+		}
+		params.Port = parsed
+	}
+	return params, password, true
 }
 
 func (u *UI) renderSavedConnections(c *ui.Context, tab *TabState, t *ui.Theme) {

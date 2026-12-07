@@ -5,29 +5,55 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	"fastview/internal/core"
 )
 
 func (u *UI) loadStructure(c *ui.Context, tab *TabState) {
 	if tab == nil || !tab.connected() || tab.activeKey == "" {
 		return
 	}
-	tab.schemaRequest++
-	request := tab.schemaRequest
 	sessionID, schema, name, key := tab.sessionID, tab.activeNode.Schema, tab.activeNode.Name, tab.activeKey
+	if structure, ok := tab.structures[key]; ok {
+		tab.structure = structure
+		tab.structureKey = key
+		tab.schemaLoading = false
+		tab.structureError = ""
+		tab.structureEditor.Buffer.Set(structure.DDL)
+		return
+	}
+	if tab.structureLoads[key] {
+		tab.schemaLoading = true
+		return
+	}
+	if tab.structureKey == key && tab.structureError != "" {
+		return
+	}
+	tab.structureLoads[key] = true
 	tab.schemaLoading = true
 	tab.structureError = ""
 	svc := c.Services()
 	go func() {
 		structure, err := u.svc.TableStructure(sessionID, schema, name)
 		u.runOnUI(svc, func() {
-			if !u.hasTab(tab.id) || tab.sessionID != sessionID || tab.activeKey != key || tab.mode != 2 || tab.schemaRequest != request {
+			if !u.hasTab(tab.id) || tab.sessionID != sessionID {
+				return
+			}
+			delete(tab.structureLoads, key)
+			if err != nil {
+				if tab.activeKey == key {
+					tab.schemaLoading = false
+					tab.structureError = err.Error()
+					tab.structure = core.TableStructure{}
+					tab.structureKey = key
+				}
+				return
+			}
+			tab.structures[key] = structure
+			if tab.activeKey != key {
 				return
 			}
 			tab.schemaLoading = false
-			if err != nil {
-				tab.structureError = err.Error()
-				return
-			}
 			tab.structure = structure
 			tab.structureKey = key
 			tab.structureEditor.Buffer.Set(structure.DDL)
@@ -38,6 +64,9 @@ func (u *UI) loadStructure(c *ui.Context, tab *TabState) {
 
 func (u *UI) renderStructure(c *ui.Context, tab *TabState) {
 	t := c.Theme()
+	if tab.structureKey != tab.activeKey && !tab.schemaLoading {
+		u.loadStructure(c, tab)
+	}
 	if tab.schemaLoading {
 		ui.Text(c, "Loading structure…").TextColor(t.TextMuted).Padding(12)
 		return

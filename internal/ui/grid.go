@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -12,11 +13,27 @@ import (
 func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 	t := c.Theme()
 	node := tab.activeNode
-	columns := make([]ui.TableColumn, len(node.Columns))
+	if tab.structureKey != tab.activeKey && !tab.structureLoads[tab.activeKey] {
+		u.loadStructure(c, tab)
+	}
+	if tab.hiddenColumns[node.Key] == nil {
+		tab.hiddenColumns[node.Key] = make(map[string]bool)
+	}
+	realColumns := make([]int, 0, len(node.Columns))
 	for i, col := range node.Columns {
+		if !tab.hiddenColumns[node.Key][col.Name] {
+			realColumns = append(realColumns, i)
+		}
+	}
+	columns := make([]ui.TableColumn, len(realColumns))
+	for visibleCol, i := range realColumns {
+		col := node.Columns[i]
 		title := col.Name
 		if col.IsPK {
 			title += " · PK"
+		}
+		if foreignKeyForColumn(tab, col.Name) != nil {
+			title += " · FK"
 		}
 		if col.DBType != "" {
 			title += " · " + col.DBType
@@ -26,7 +43,7 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 		if strings.Contains(typ, "INT") || strings.Contains(typ, "REAL") || strings.Contains(typ, "NUM") || strings.Contains(typ, "DECIMAL") || strings.Contains(typ, "FLOAT") {
 			align = ui.End
 		}
-		columns[i] = ui.TableColumn{Title: title, ID: col.Name, Width: 180, MinWidth: 70, MaxWidth: 640, Sortable: true, Align: align}
+		columns[visibleCol] = ui.TableColumn{Title: title, ID: col.Name, Width: 180, MinWidth: 70, MaxWidth: 640, Sortable: true, Align: align}
 	}
 	if layout, ok := tab.layouts[node.Key]; ok {
 		tab.TableState.Columns = layout
@@ -36,6 +53,31 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 	tab.TableState.CellSelect = true
 	tab.TableState.VirtualColumns = true
 	tab.TableState.Sort = &tab.sort
+	tab.TableState.HeaderMenu = func(m *ui.Menu, col int) {
+		if col >= 0 && col < len(realColumns) {
+			real := realColumns[col]
+			name := node.Columns[real].Name
+			visibleCount := len(realColumns)
+			if m.Item("Hide \"" + name + "\"").Disabled(visibleCount <= 1).Chosen() {
+				if visibleCount > 1 {
+					tab.hiddenColumns[node.Key][name] = true
+					tab.edit = editState{}
+				}
+			}
+			m.Separator()
+		}
+		hidden := hiddenColumnNames(node, tab.hiddenColumns[node.Key])
+		if len(hidden) > 0 {
+			if m.Item("Show all columns").Chosen() {
+				tab.hiddenColumns[node.Key] = make(map[string]bool)
+			}
+			for _, name := range hidden {
+				if m.Item("Show \"" + name + "\"").Chosen() {
+					delete(tab.hiddenColumns[node.Key], name)
+				}
+			}
+		}
+	}
 	if !tab.lastSortSet {
 		tab.sort = ui.SortOrder{}
 		tab.lastSort = tab.sort
@@ -46,7 +88,11 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 		total = db.PageSize
 	}
 	justStartedEdit := false
-	table := ui.Table(c, &tab.TableState, columns, total, func(row, col int) {
+	table := ui.Table(c, &tab.TableState, columns, total, func(row, visibleCol int) {
+		if visibleCol < 0 || visibleCol >= len(realColumns) {
+			return
+		}
+		col := realColumns[visibleCol]
 		if tab.edit.active && tab.edit.row == row && tab.edit.col == col && col < len(node.Columns) {
 			u.renderInlineEditor(c, tab, node.Columns[col])
 			return
@@ -60,7 +106,7 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 			if rowData, ok := tab.rows[row]; ok && col < len(rowData) {
 				if rowData[col] == nil {
 					nullColor := t.TextMuted
-					if tab.TableState.CellSelected(row, col) && tab.TableState.Emphasized(c) {
+					if tab.TableState.CellSelected(row, visibleCol) && tab.TableState.Emphasized(c) {
 						nullColor = t.AccentText
 					}
 					ui.Text(c, "NULL").Italic().TextColor(nullColor).SingleLine()
@@ -147,6 +193,72 @@ func (u *UI) renderGrid(c *ui.Context, tab *TabState) {
 		first, last = 0, 1
 	}
 	u.requestVisible(tab, first, last, total)
+}
+
+func hiddenColumnNames(node core.WireNode, hidden map[string]bool) []string {
+	var names []string
+	for _, col := range node.Columns {
+		if hidden[col.Name] {
+			names = append(names, col.Name)
+		}
+	}
+	return names
+}
+
+func foreignKeyForColumn(tab *TabState, column string) *core.ForeignKeyInfo {
+	if tab == nil || tab.structureKey != tab.activeKey {
+		return nil
+	}
+	for i := range tab.structure.ForeignKeys {
+		if tab.structure.ForeignKeys[i].Column == column {
+			return &tab.structure.ForeignKeys[i]
+		}
+	}
+	return nil
+}
+
+func (u *UI) jumpToForeignKey(c *ui.Context, tab *TabState, key core.ForeignKeyInfo, value *string) {
+	if tab == nil || value == nil {
+		return
+	}
+	var target *core.WireNode
+	for i := range tab.catalog {
+		node := &tab.catalog[i]
+		if node.Kind == "table" && node.Name == key.RefTable {
+			if target == nil || node.Schema == tab.activeNode.Schema {
+				target = node
+			}
+			if node.Schema == tab.activeNode.Schema {
+				break
+			}
+		}
+	}
+	if target == nil {
+		return
+	}
+	where := `"` + strings.ReplaceAll(key.RefColumn, `"`, `""`) + `" = `
+	targetType := ""
+	for _, col := range target.Columns {
+		if col.Name == key.RefColumn {
+			targetType = strings.ToUpper(col.DBType)
+			break
+		}
+	}
+	numericType := strings.Contains(targetType, "INT") || strings.Contains(targetType, "REAL") || strings.Contains(targetType, "NUM") || strings.Contains(targetType, "DECIMAL") || strings.Contains(targetType, "FLOAT") || strings.Contains(targetType, "DOUBLE")
+	if numericType {
+		if _, err := strconv.ParseFloat(*value, 64); err == nil {
+			where += *value
+		} else {
+			where += "'" + strings.ReplaceAll(*value, "'", "''") + "'"
+		}
+	} else {
+		where += "'" + strings.ReplaceAll(*value, "'", "''") + "'"
+	}
+	u.selectNode(c, tab, *target)
+	u.applyFilter(tab, where)
+	if c != nil {
+		c.Invalidate()
+	}
 }
 
 func (u *UI) requestVisible(tab *TabState, first, last, total int) {

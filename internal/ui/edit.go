@@ -68,11 +68,16 @@ func focusedColIndex(tab *TabState) int {
 		return -1
 	}
 	if cur := tab.TableState.Cells.Cursor; cur != "" {
-		if idx := colIndexByName(tab.activeNode, cur); idx >= 0 {
+		if idx := colIndexByName(tab.activeNode, cur); idx >= 0 && !tab.hiddenColumns[tab.activeKey][cur] {
 			return idx
 		}
 	}
-	return 0
+	for i, col := range tab.activeNode.Columns {
+		if !tab.hiddenColumns[tab.activeKey][col.Name] {
+			return i
+		}
+	}
+	return -1
 }
 
 func selectedRowIndices(tab *TabState) []int {
@@ -668,6 +673,10 @@ func (u *UI) copyRows(c *ui.Context, tab *TabState, fallback int, format string)
 func (u *UI) buildCellContextMenu(c *ui.Context, m *ui.Menu, tab *TabState, row, col int) {
 	node := tab.activeNode
 	_, rowLoaded := tab.rows[row]
+	var fkValue *string
+	if rowData, ok := tab.rows[row]; ok && col >= 0 && col < len(rowData) {
+		fkValue = rowData[col]
+	}
 	if m.Item("Edit Cell").Disabled(!rowLoaded || !canEditCell(node, col)).Shortcut(0, ui.KeyF2).Chosen() {
 		u.startInlineEdit(tab, row, col)
 		c.Invalidate()
@@ -698,6 +707,12 @@ func (u *UI) buildCellContextMenu(c *ui.Context, m *ui.Menu, tab *TabState, row,
 	}
 	if m.Item("Copy as SQL INSERT").Disabled(!rowLoaded).Chosen() {
 		u.copyRows(c, tab, row, "sql")
+	}
+	if fk := foreignKeyForColumn(tab, colMeta(node, col).Name); fk != nil && rowLoaded && fkValue != nil {
+		label := fmt.Sprintf("Go to %s (%s = %s)", fk.RefTable, fk.RefColumn, *fkValue)
+		if m.Item(label).Chosen() {
+			u.jumpToForeignKey(c, tab, *fk, fkValue)
+		}
 	}
 	m.Separator()
 	if m.Item("Insert Row").Disabled(!node.Writable || len(node.Columns) == 0).Shortcut(ui.Cmd, ui.KeyI).Chosen() {

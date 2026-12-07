@@ -11,6 +11,45 @@ import (
 	"fastview/internal/core"
 )
 
+func TestParsePostgresURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		raw      string
+		params   core.PostgresParams
+		password string
+		ok       bool
+	}{
+		{
+			name:     "full URL",
+			raw:      "postgres://alice:s3cret@db.example:5544/music?sslmode=require",
+			params:   core.PostgresParams{Host: "db.example", Port: 5544, Database: "music", User: "alice", SSLMode: "require"},
+			password: "s3cret",
+			ok:       true,
+		},
+		{
+			name:   "without port and password",
+			raw:    "postgres://alice@localhost/music",
+			params: core.PostgresParams{Host: "localhost", Port: 5432, Database: "music", User: "alice", SSLMode: "prefer"},
+			ok:     true,
+		},
+		{
+			name:   "postgresql scheme",
+			raw:    "postgresql://localhost/db?sslmode=disable",
+			params: core.PostgresParams{Host: "localhost", Port: 5432, Database: "db", SSLMode: "disable"},
+			ok:     true,
+		},
+		{name: "invalid URL", raw: "not-a-database-url", ok: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params, password, ok := parsePostgresURL(tt.raw)
+			if ok != tt.ok || password != tt.password || params != tt.params {
+				t.Fatalf("parsePostgresURL() = (%+v, %q, %v), want (%+v, %q, %v)", params, password, ok, tt.params, tt.password, tt.ok)
+			}
+		})
+	}
+}
+
 func waitForUI(t *testing.T, tester *uitest.Tester, cond func() bool) {
 	t.Helper()
 	for i := 0; i < 200; i++ {
