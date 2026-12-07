@@ -22,6 +22,7 @@ import (
 
 	"fastview/internal/core"
 	"fastview/internal/db"
+	"fastview/internal/db/mysql"
 	"fastview/internal/db/postgres"
 	"fastview/internal/db/sqlite"
 )
@@ -296,6 +297,37 @@ func (a *App) TestPostgres(cfg core.PostgresParams) error {
 		return err
 	}
 	return conn.Close()
+}
+
+// OpenMySQL connects and adds a tab.
+func (a *App) OpenMySQL(cfg core.MySQLParams) (core.OpenResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	conn, err := mysql.Open(ctx, mysql.Params{Host: strings.TrimSpace(cfg.Host), Port: cfg.Port, Database: strings.TrimSpace(cfg.Database), User: strings.TrimSpace(cfg.User), Password: cfg.Password, TLS: strings.TrimSpace(cfg.TLS)})
+	if err != nil {
+		return core.OpenResult{}, err
+	}
+	nodes, err := conn.Catalog(ctx)
+	if err != nil {
+		_ = conn.Close()
+		return core.OpenResult{}, err
+	}
+	label := strings.TrimSpace(cfg.Host) + "/" + strings.TrimSpace(cfg.Database)
+	id := a.addSession(conn, conn, "mysql", label, nodes)
+	cfg.Host = strings.TrimSpace(cfg.Host)
+	cfg.Database = strings.TrimSpace(cfg.Database)
+	cfg.User = strings.TrimSpace(cfg.User)
+	cfg.Password = ""
+	a.recents.Add(core.RecentEntry{Kind: "mysql", Label: label, MySQL: &cfg})
+	if err := a.recents.Save(); err != nil {
+		a.emitWarning(id, fmt.Sprintf("could not save recents: %v", err))
+	}
+	return core.OpenResult{ID: id, Kind: "mysql", Label: label, Catalog: core.WireNodes(nodes)}, nil
+}
+func (a *App) TestMySQL(cfg core.MySQLParams) error {
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	return mysql.Test(ctx, mysql.Params{Host: strings.TrimSpace(cfg.Host), Port: cfg.Port, Database: strings.TrimSpace(cfg.Database), User: strings.TrimSpace(cfg.User), Password: cfg.Password, TLS: strings.TrimSpace(cfg.TLS)})
 }
 
 // CloseSession drops a tab and closes its connection.

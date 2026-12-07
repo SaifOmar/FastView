@@ -117,6 +117,11 @@ func (u *UI) openSavedConnection(c *ui.Context, saved core.SavedConnection) {
 		u.openSQLite(c.Services(), tab)
 		return
 	}
+	if saved.Driver == "mysql" && saved.MySQL != nil {
+		p := *saved.MySQL
+		prefillMySQL(&tab.connect, p)
+		return
+	}
 	if saved.Postgres == nil {
 		return
 	}

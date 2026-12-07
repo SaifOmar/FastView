@@ -25,6 +25,15 @@ type connectForm struct {
 	pgSSLMode       string
 	pgConnectionURL string
 	pgPendingURL    string
+	myHost          string
+	myPort          string
+	myDatabase      string
+	myUser          string
+	myPassword      string
+	myTLS           string
+	myURL           string
+	myPendingURL    string
+	myErr           string
 	connectionName  string
 	busy            bool
 	pgErr           string
@@ -46,6 +55,7 @@ func (u *UI) renderConnectView(c *ui.Context, tab *TabState) {
 					ui.Box(c).Grow(1).Children(func() { u.renderSQLiteCard(c, tab, t) })
 					ui.Box(c).Grow(1).Children(func() { u.renderPostgresCard(c, tab, t) })
 				})
+				ui.Box(c).Grow(1).Children(func() { u.renderMySQLCard(c, tab, t) })
 				u.renderSavedConnections(c, tab, t)
 			})
 		})
@@ -222,6 +232,231 @@ func (u *UI) renderPostgresCard(c *ui.Context, tab *TabState, t *ui.Theme) {
 	})
 }
 
+func parseMySQLURL(raw string) (core.MySQLParams, string, bool) {
+	u, e := url.Parse(strings.TrimSpace(raw))
+	if e != nil || u.Opaque != "" || (u.Scheme != "mysql" && u.Scheme != "mariadb") {
+		return core.MySQLParams{}, "", false
+	}
+	p := core.MySQLParams{Host: u.Hostname(), Port: 3306}
+	if u.User != nil {
+		p.User = u.User.Username()
+	}
+	pw := ""
+	if u.User != nil {
+		pw, _ = u.User.Password()
+	}
+	p.Database = strings.TrimPrefix(u.EscapedPath(), "/")
+	if x, e := url.PathUnescape(p.Database); e == nil {
+		p.Database = x
+	}
+	tls := u.Query().Get("tls")
+	if tls == "" {
+		tls = u.Query().Get("ssl-mode")
+	}
+	if tls != "" {
+		switch strings.ToLower(tls) {
+		case "required":
+			tls = "true"
+		case "disabled", "disable":
+			tls = "false"
+		}
+		p.TLS = strings.ToLower(tls)
+	} else {
+		p.TLS = "preferred"
+	}
+	if port := u.Port(); port != "" {
+		n, e := strconv.Atoi(port)
+		if e != nil || n <= 0 || n > 65535 {
+			return core.MySQLParams{}, "", false
+		}
+		p.Port = n
+	}
+	return p, pw, true
+}
+func parseMySQLParams(f connectForm) (core.MySQLParams, error) {
+	port := 3306
+	if x := strings.TrimSpace(f.myPort); x != "" {
+		n, e := strconv.Atoi(x)
+		if e != nil || n <= 0 || n > 65535 {
+			return core.MySQLParams{}, errors.New("port must be a valid TCP port")
+		}
+		port = n
+	}
+	return core.MySQLParams{Host: strings.TrimSpace(f.myHost), Port: port, Database: strings.TrimSpace(f.myDatabase), User: strings.TrimSpace(f.myUser), Password: f.myPassword, TLS: f.myTLS}, nil
+}
+func (u *UI) renderMySQLCard(c *ui.Context, tab *TabState, t *ui.Theme) {
+	ui.Column(c).FillWidth().Gap(10).Padding(16).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Text(c, "MySQL / MariaDB").FontSize(16).Bold()
+		parse := func(raw string) {
+			p, pw, ok := parseMySQLURL(raw)
+			if !ok {
+				return
+			}
+			tab.connect.myHost = p.Host
+			tab.connect.myPort = strconv.Itoa(p.Port)
+			tab.connect.myDatabase = p.Database
+			tab.connect.myUser = p.User
+			tab.connect.myPassword = pw
+			tab.connect.myTLS = p.TLS
+			tab.connect.myErr = ""
+		}
+		if tab.connect.myPendingURL != "" {
+			parse(tab.connect.myPendingURL)
+			tab.connect.myPendingURL = ""
+		}
+		ui.Row(c).FillWidth().Gap(6).Children(func() {
+			in := ui.TextInput(c, &tab.connect.myURL).Label("MySQL Connection URL").Placeholder("mysql://user:pass@host:3306/db?tls=preferred").Disabled(tab.connect.busy).Grow(1).OnPaste(func(raw string) bool {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "mysql://") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "mariadb://") {
+					tab.connect.myPendingURL = raw
+				}
+				return false
+			})
+			if in.Changed() || in.Submitted() {
+				parse(tab.connect.myURL)
+			}
+			if ui.Button(c, "Parse").Disabled(tab.connect.busy).Clicked() {
+				parse(tab.connect.myURL)
+			}
+		})
+		ui.Form(c, func() {
+			ui.Field(c, "MySQL Host", func() {
+				ui.TextInput(c, &tab.connect.myHost).Placeholder("localhost").Disabled(tab.connect.busy).FillWidth().OnPaste(func(raw string) bool {
+					v := strings.ToLower(strings.TrimSpace(raw))
+					if strings.HasPrefix(v, "mysql://") || strings.HasPrefix(v, "mariadb://") {
+						tab.connect.myPendingURL = raw
+						return true
+					}
+					return false
+				})
+			})
+			ui.Field(c, "Port", func() {
+				ui.TextInput(c, &tab.connect.myPort).Placeholder("3306").Disabled(tab.connect.busy).FillWidth()
+			})
+			ui.Field(c, "Database", func() {
+				ui.TextInput(c, &tab.connect.myDatabase).Placeholder("database").Disabled(tab.connect.busy).FillWidth()
+			})
+			ui.Field(c, "User", func() { ui.TextInput(c, &tab.connect.myUser).Disabled(tab.connect.busy).FillWidth() })
+			ui.Field(c, "Password", func() { ui.TextInput(c, &tab.connect.myPassword).Password().Disabled(tab.connect.busy).FillWidth() })
+			ui.Field(c, "TLS", func() {
+				ui.Select(c, &tab.connect.myTLS, []string{"preferred", "true", "skip-verify", "false"}).Disabled(tab.connect.busy).FillWidth()
+			})
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.Button(c, "MySQL Test").Disabled(tab.connect.busy).Clicked() {
+				u.testMySQL(c.Services(), tab)
+			}
+			if ui.PrimaryButton(c, "MySQL Connect").Disabled(tab.connect.busy || strings.TrimSpace(tab.connect.myHost) == "").Clicked() {
+				u.openMySQL(c.Services(), tab)
+			}
+		})
+		ui.Row(c).FillWidth().Gap(6).Children(func() {
+			ui.TextInput(c, &tab.connect.connectionName).Placeholder("Connection name").Disabled(tab.connect.busy).Grow(1)
+			if ui.Button(c, "Save").Disabled(tab.connect.busy || strings.TrimSpace(tab.connect.connectionName) == "" || strings.TrimSpace(tab.connect.myHost) == "").Clicked() {
+				p, e := parseMySQLParams(tab.connect)
+				if e != nil {
+					tab.connect.myErr = e.Error()
+				} else {
+					p.Password = ""
+					u.saveConnection(tab, core.SavedConnection{Driver: "mysql", MySQL: &p})
+				}
+			}
+		})
+		if tab.connect.testMsg != "" {
+			color := t.Danger
+			if tab.connect.testOK {
+				color = t.Success
+			}
+			ui.Text(c, tab.connect.testMsg).TextColor(color)
+		}
+		if tab.connect.myErr != "" {
+			ui.Text(c, tab.connect.myErr).TextColor(t.Danger)
+		}
+		recent := u.recentsByKind("mysql")
+		if len(recent) > 0 {
+			ui.Text(c, "Recent MySQL").FontSize(12).TextColor(t.TextMuted)
+			for i, r := range recent {
+				c.Key(fmt.Sprintf("my-recent-%d", i))
+				label := r.Label
+				if r.MySQL != nil {
+					label = fmt.Sprintf("%s@%s:%d/%s", r.MySQL.User, r.MySQL.Host, r.MySQL.Port, r.MySQL.Database)
+				}
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+					if ui.Button(c, label).Disabled(tab.connect.busy).Grow(1).Clicked() {
+						if r.MySQL != nil {
+							prefillMySQL(&tab.connect, *r.MySQL)
+						}
+					}
+					ui.Text(c, "MYSQL").FontSize(10).TextColor(t.TextMuted).Padding(2, 6).Radius(4).Background(t.Background)
+				})
+			}
+		}
+	})
+}
+func prefillMySQL(f *connectForm, p core.MySQLParams) {
+	f.myHost = p.Host
+	f.myPort = strconv.Itoa(p.Port)
+	if p.Port == 0 {
+		f.myPort = "3306"
+	}
+	f.myDatabase = p.Database
+	f.myUser = p.User
+	f.myPassword = ""
+	f.myTLS = p.TLS
+	if f.myTLS == "" {
+		f.myTLS = "preferred"
+	}
+	f.myErr = ""
+}
+func (u *UI) testMySQL(svc ui.Services, tab *TabState) {
+	if tab.connect.busy {
+		return
+	}
+	p, e := parseMySQLParams(tab.connect)
+	if e != nil {
+		tab.connect.testOK = false
+		tab.connect.testMsg = e.Error()
+		return
+	}
+	tab.connect.busy = true
+	tab.connect.testMsg = ""
+	go func() {
+		e := u.svc.TestMySQL(p)
+		u.runOnUI(svc, func() {
+			tab.connect.busy = false
+			tab.connect.testOK = e == nil
+			if e != nil {
+				tab.connect.testMsg = e.Error()
+			} else {
+				tab.connect.testMsg = "Connected"
+			}
+		})
+	}()
+}
+func (u *UI) openMySQL(svc ui.Services, tab *TabState) {
+	if tab.connect.busy {
+		return
+	}
+	p, e := parseMySQLParams(tab.connect)
+	if e != nil {
+		tab.connect.myErr = e.Error()
+		return
+	}
+	tab.connect.busy = true
+	go func() {
+		res, e := u.svc.OpenMySQL(p)
+		u.runOnUI(svc, func() {
+			tab.connect.busy = false
+			if e != nil {
+				tab.connect.myErr = e.Error()
+				u.setStatus(e.Error(), true)
+				return
+			}
+			u.applyOpenResult(tab, res)
+			u.recents = u.svc.Recents()
+		})
+	}()
+}
+
 func parsePostgresURL(raw string) (core.PostgresParams, string, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Opaque != "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
@@ -260,6 +495,10 @@ func (u *UI) renderSavedConnections(c *ui.Context, tab *TabState, t *ui.Theme) {
 			c.Key("saved-connection-" + saved.ID)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				subtitle := saved.Path
+				if saved.Driver == "mysql" && saved.MySQL != nil {
+					p := saved.MySQL
+					subtitle = fmt.Sprintf("%s@%s:%d/%s", p.User, p.Host, p.Port, p.Database)
+				}
 				if saved.Driver == "postgres" && saved.Postgres != nil {
 					p := saved.Postgres
 					subtitle = fmt.Sprintf("%s@%s:%d/%s", p.User, p.Host, p.Port, p.Database)
@@ -274,6 +513,8 @@ func (u *UI) renderSavedConnections(c *ui.Context, tab *TabState, t *ui.Theme) {
 					if saved.Driver == "sqlite" {
 						tab.connect.sqlitePath = saved.Path
 						u.openSQLite(c.Services(), tab)
+					} else if saved.Driver == "mysql" && saved.MySQL != nil {
+						prefillMySQL(&tab.connect, *saved.MySQL)
 					} else {
 						prefillSavedPostgres(&tab.connect, saved)
 					}

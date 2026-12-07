@@ -19,15 +19,25 @@ type PostgresParams struct {
 	SSLMode  string `json:"sslMode,omitempty"`
 }
 
+type MySQLParams struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Database string `json:"database"`
+	User     string `json:"user"`
+	Password string `json:"-"`
+	TLS      string `json:"tls,omitempty"`
+}
+
 type RecentEntry struct {
-	Kind     string `json:"kind"` // "sqlite" | "postgres"
-	Path     string `json:"path,omitempty"`
-	Label    string `json:"label,omitempty"`
-	Host     string `json:"host,omitempty"`
-	Port     int    `json:"port,omitempty"`
-	Database string `json:"database,omitempty"`
-	User     string `json:"user,omitempty"`
-	SSLMode  string `json:"sslMode,omitempty"`
+	Kind     string       `json:"kind"` // "sqlite" | "postgres" | "mysql"
+	Path     string       `json:"path,omitempty"`
+	Label    string       `json:"label,omitempty"`
+	Host     string       `json:"host,omitempty"`
+	Port     int          `json:"port,omitempty"`
+	Database string       `json:"database,omitempty"`
+	User     string       `json:"user,omitempty"`
+	SSLMode  string       `json:"sslMode,omitempty"`
+	MySQL    *MySQLParams `json:"mysql,omitempty"`
 }
 
 const maxRecents = 10
@@ -91,8 +101,13 @@ func (r *Recents) List() []RecentEntry {
 func (r *Recents) Add(entry RecentEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if entry.Kind == "postgres" {
+	if entry.Kind == "postgres" || entry.Kind == "mysql" {
 		entry.Path = ""
+		if entry.MySQL != nil {
+			p := *entry.MySQL
+			p.Password = ""
+			entry.MySQL = &p
+		}
 	}
 	filtered := r.items[:0]
 	for _, it := range r.items {
@@ -112,6 +127,12 @@ func sameRecent(a, b RecentEntry) bool {
 	}
 	if a.Kind == "postgres" {
 		return a.Host == b.Host && a.Port == b.Port && a.Database == b.Database && a.User == b.User && a.SSLMode == b.SSLMode
+	}
+	if a.Kind == "mysql" {
+		if a.MySQL == nil || b.MySQL == nil {
+			return a.MySQL == nil && b.MySQL == nil
+		}
+		return *a.MySQL == *b.MySQL
 	}
 	return a.Path == b.Path
 }

@@ -86,3 +86,30 @@ func TestSavedSQLiteConnection(t *testing.T) {
 		t.Fatalf("unexpected SQLite connection: %+v", items)
 	}
 }
+
+func TestMySQLConnectionPasswordNeverSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connections.json")
+	c := &Connections{path: path}
+	items, err := c.Save(SavedConnection{Name: "Local", Driver: "mysql", MySQL: &MySQLParams{Host: "localhost", Port: 3306, Database: "app", User: "alice", Password: "secret", TLS: "preferred"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "secret") {
+		t.Fatal("password persisted")
+	}
+	if len(items) != 1 || items[0].MySQL == nil || items[0].MySQL.Password != "" {
+		t.Fatalf("items = %+v", items)
+	}
+	loaded, err := loadConnectionsFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded.List()[0].MySQL
+	if got == nil || got.Host != "localhost" || got.TLS != "preferred" || got.Password != "" {
+		t.Fatalf("loaded MySQL params = %+v", got)
+	}
+}

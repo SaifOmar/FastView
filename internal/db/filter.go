@@ -93,6 +93,23 @@ func tokenizeFilter(f string) []filterTok {
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
 		switch {
+		case r == '`':
+			flush()
+			j := i + 1
+			var ident strings.Builder
+			for ; j < len(runes); j++ {
+				if runes[j] == '`' {
+					if j+1 < len(runes) && runes[j+1] == '`' {
+						ident.WriteRune('`')
+						j++
+						continue
+					}
+					break
+				}
+				ident.WriteRune(runes[j])
+			}
+			toks = append(toks, filterTok{ident.String(), tokWord})
+			i = j
 		case r == '\'' || r == '"':
 			flush()
 			q := r

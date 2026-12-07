@@ -86,3 +86,30 @@ func TestLegacyPipeDelimitedPostgresMigration(t *testing.T) {
 		t.Fatalf("unexpected migrated entry: %+v", pg)
 	}
 }
+
+func TestMySQLRecentPersistsWithoutPassword(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recents.json")
+	r, err := loadRecentsFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Add(RecentEntry{Kind: "mysql", Label: "alice@db/app", MySQL: &MySQLParams{Host: "db", Port: 3307, Database: "app", User: "alice", Password: "secret", TLS: "skip-verify"}})
+	if err := r.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "secret") {
+		t.Fatal("password persisted")
+	}
+	loaded, err := loadRecentsFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded.List()[0].MySQL
+	if got.Host != "db" || got.Port != 3307 || got.TLS != "skip-verify" || got.Password != "" {
+		t.Fatalf("recent = %+v", got)
+	}
+}

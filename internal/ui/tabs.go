@@ -108,6 +108,8 @@ func (u *UI) createTab() *TabState {
 		connect: connectForm{
 			pgPort:    "5432",
 			pgSSLMode: "prefer",
+			myPort:    "3306",
+			myTLS:     "preferred",
 		},
 	}
 	t.QueryEditor.Buffer = editor.NewBuffer("")

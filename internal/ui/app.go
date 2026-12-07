@@ -26,7 +26,9 @@ type Service interface {
 	OpenFileDialog() (string, error)
 	OpenSQLite(path string) (core.OpenResult, error)
 	TestPostgres(core.PostgresParams) error
+	TestMySQL(core.MySQLParams) error
 	OpenPostgres(core.PostgresParams) (core.OpenResult, error)
+	OpenMySQL(core.MySQLParams) (core.OpenResult, error)
 	CloseSession(sessionID string) error
 	SelectTable(sessionID, schema, name string) error
 	TableStructure(sessionID, schema, name string) (core.TableStructure, error)

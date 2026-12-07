@@ -17,6 +17,7 @@ type SavedConnection struct {
 	Driver   string          `json:"driver"`
 	Path     string          `json:"path,omitempty"`
 	Postgres *PostgresParams `json:"postgres,omitempty"`
+	MySQL    *MySQLParams    `json:"mysql,omitempty"`
 }
 
 type Connections struct {
@@ -46,6 +47,9 @@ func loadConnectionsFrom(path string) (*Connections, error) {
 		return c, nil
 	}
 	for i := range c.items {
+		if c.items[i].MySQL != nil {
+			c.items[i].MySQL.Password = ""
+		}
 		if c.items[i].Postgres != nil {
 			c.items[i].Postgres.Password = ""
 		}
@@ -67,17 +71,28 @@ func (c *Connections) Save(connection SavedConnection) ([]SavedConnection, error
 	switch connection.Driver {
 	case "sqlite":
 		connection.Postgres = nil
+		connection.MySQL = nil
 		if strings.TrimSpace(connection.Path) == "" {
 			return nil, errors.New("SQLite path is required")
 		}
 	case "postgres":
 		connection.Path = ""
+		connection.MySQL = nil
 		if connection.Postgres == nil {
 			return nil, errors.New("Postgres parameters are required")
 		}
 		params := *connection.Postgres
 		params.Password = ""
 		connection.Postgres = &params
+	case "mysql":
+		connection.Path = ""
+		connection.Postgres = nil
+		if connection.MySQL == nil {
+			return nil, errors.New("MySQL parameters are required")
+		}
+		params := *connection.MySQL
+		params.Password = ""
+		connection.MySQL = &params
 	default:
 		return nil, errors.New("unsupported connection driver")
 	}
@@ -159,6 +174,11 @@ func cloneConnections(items []SavedConnection) []SavedConnection {
 	out := make([]SavedConnection, len(items))
 	for i, item := range items {
 		out[i] = item
+		if item.MySQL != nil {
+			params := *item.MySQL
+			params.Password = ""
+			out[i].MySQL = &params
+		}
 		if item.Postgres != nil {
 			params := *item.Postgres
 			params.Password = ""

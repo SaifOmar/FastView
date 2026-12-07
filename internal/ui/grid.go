@@ -263,7 +263,11 @@ func (u *UI) jumpToForeignKey(c *ui.Context, tab *TabState, key core.ForeignKeyI
 	if target == nil {
 		return
 	}
-	where := `"` + strings.ReplaceAll(key.RefColumn, `"`, `""`) + `" = `
+	quote := `"`
+	if tab.driver == "mysql" {
+		quote = "`"
+	}
+	where := quote + strings.ReplaceAll(key.RefColumn, quote, quote+quote) + quote + " = "
 	targetType := ""
 	for _, col := range target.Columns {
 		if col.Name == key.RefColumn {

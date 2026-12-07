@@ -51,6 +51,8 @@ type testService struct {
 	openSQLite       func(string) (core.OpenResult, error)
 	testPG           func(core.PostgresParams) error
 	openPG           func(core.PostgresParams) (core.OpenResult, error)
+	testMySQL        func(core.MySQLParams) error
+	openMySQL        func(core.MySQLParams) (core.OpenResult, error)
 	closeSess        func(string) error
 	selectTable      func(string, string, string) error
 	tableStructure   func(string, string, string) (core.TableStructure, error)
@@ -116,6 +118,18 @@ func (s *testService) TestPostgres(p core.PostgresParams) error {
 func (s *testService) OpenPostgres(p core.PostgresParams) (core.OpenResult, error) {
 	if s.openPG != nil {
 		return s.openPG(p)
+	}
+	return core.OpenResult{}, nil
+}
+func (s *testService) TestMySQL(p core.MySQLParams) error {
+	if s.testMySQL != nil {
+		return s.testMySQL(p)
+	}
+	return nil
+}
+func (s *testService) OpenMySQL(p core.MySQLParams) (core.OpenResult, error) {
+	if s.openMySQL != nil {
+		return s.openMySQL(p)
 	}
 	return core.OpenResult{}, nil
 }
