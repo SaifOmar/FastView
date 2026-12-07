@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"fastview/internal/db"
 )
@@ -69,6 +70,119 @@ func (c *Conn) Catalog(ctx context.Context) ([]db.Node, error) {
 		})
 	}
 	return nodes, nil
+}
+
+func (c *Conn) TableStructure(ctx context.Context, schema, name string) (db.TableStructure, error) {
+	if c == nil || c.pool == nil {
+		return db.TableStructure{}, fmt.Errorf("table structure: connection closed")
+	}
+	if schema == "" {
+		schema = "public"
+	}
+	structure := db.TableStructure{}
+	pkCols, err := c.primaryKeyCols(ctx, schema, name)
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: primary key: %w", schema, name, err)
+	}
+	rows, err := c.pool.Query(ctx, `
+		SELECT column_name, data_type, is_nullable, COALESCE(column_default, '')
+		FROM information_schema.columns
+		WHERE table_schema = $1 AND table_name = $2
+		ORDER BY ordinal_position`, schema, name)
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: columns: %w", schema, name, err)
+	}
+	for rows.Next() {
+		var column db.ColumnInfo
+		var nullable string
+		if err := rows.Scan(&column.Name, &column.Type, &nullable, &column.Default); err != nil {
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: scan column: %w", schema, name, err)
+		}
+		column.Nullable = nullable == "YES"
+		column.PrimaryKey = pkCols[column.Name]
+		structure.Columns = append(structure.Columns, column)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return structure, fmt.Errorf("table structure %s.%s: iterate columns: %w", schema, name, err)
+	}
+	rows.Close()
+	if len(structure.Columns) == 0 {
+		return structure, fmt.Errorf("table structure %s.%s: not found", schema, name)
+	}
+
+	rows, err = c.pool.Query(ctx, `
+		SELECT indexname, indexdef
+		FROM pg_indexes
+		WHERE schemaname = $1 AND tablename = $2
+		ORDER BY indexname`, schema, name)
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: indexes: %w", schema, name, err)
+	}
+	for rows.Next() {
+		var index db.IndexInfo
+		if err := rows.Scan(&index.Name, &index.Definition); err != nil {
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: scan index: %w", schema, name, err)
+		}
+		index.Unique = strings.HasPrefix(strings.ToUpper(index.Definition), "CREATE UNIQUE INDEX")
+		structure.Indexes = append(structure.Indexes, index)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return structure, fmt.Errorf("table structure %s.%s: iterate indexes: %w", schema, name, err)
+	}
+	rows.Close()
+
+	var objectType string
+	err = c.pool.QueryRow(ctx, `
+		SELECT table_type
+		FROM information_schema.tables
+		WHERE table_schema = $1 AND table_name = $2`, schema, name).Scan(&objectType)
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: object type: %w", schema, name, err)
+	}
+	if objectType == "VIEW" {
+		var definition string
+		err = c.pool.QueryRow(ctx, `
+			SELECT pg_get_viewdef(c.oid, true)
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2`, schema, name).Scan(&definition)
+		if err != nil {
+			return structure, fmt.Errorf("table structure %s.%s: view definition: %w", schema, name, err)
+		}
+		structure.DDL = "CREATE OR REPLACE VIEW " + quoteIdent(schema) + "." + quoteIdent(name) + " AS\n" + definition
+		return structure, nil
+	}
+
+	lines := make([]string, 0, len(structure.Columns)+1)
+	for _, column := range structure.Columns {
+		line := "  " + quoteIdent(column.Name) + " " + column.Type
+		if !column.Nullable {
+			line += " NOT NULL"
+		}
+		if column.Default != "" {
+			line += " DEFAULT " + column.Default
+		}
+		lines = append(lines, line)
+	}
+	if len(pkCols) > 0 {
+		keys := make([]string, 0, len(pkCols))
+		for _, column := range structure.Columns {
+			if pkCols[column.Name] {
+				keys = append(keys, quoteIdent(column.Name))
+			}
+		}
+		lines = append(lines, "  PRIMARY KEY ("+strings.Join(keys, ", ")+")")
+	}
+	structure.DDL = "CREATE TABLE " + quoteIdent(schema) + "." + quoteIdent(name) + " (\n" + strings.Join(lines, ",\n") + "\n);"
+	return structure, nil
+}
+
+func quoteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
 func kindFor(tableType string) db.NodeKind {

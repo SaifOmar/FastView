@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"fastview/internal/db"
@@ -119,5 +120,49 @@ func TestQuoteIdentDoubling(t *testing.T) {
 		if got := QuoteIdent(tt.in); got != tt.want {
 			t.Errorf("QuoteIdent(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+func TestTableStructure(t *testing.T) {
+	path := t.TempDir() + "/structure.db"
+	s, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'anon', email TEXT)`,
+		`CREATE UNIQUE INDEX idx_users_email ON users(email)`,
+	} {
+		if _, err := s.Exec(stmt); err != nil {
+			t.Fatalf("seed database: %v", err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	structure, err := c.TableStructure(context.Background(), "", "users")
+	if err != nil {
+		t.Fatalf("TableStructure: %v", err)
+	}
+	if len(structure.Columns) != 3 {
+		t.Fatalf("columns = %+v, want 3 columns", structure.Columns)
+	}
+	if got := structure.Columns[0]; got.Name != "id" || !got.PrimaryKey || got.Nullable {
+		t.Errorf("primary key column = %+v", got)
+	}
+	if got := structure.Columns[1]; got.Name != "name" || got.Nullable || got.Default != "'anon'" {
+		t.Errorf("defaulted column = %+v", got)
+	}
+	if len(structure.Indexes) != 1 || structure.Indexes[0].Name != "idx_users_email" || !structure.Indexes[0].Unique || strings.Join(structure.Indexes[0].Columns, ",") != "email" {
+		t.Errorf("indexes = %+v", structure.Indexes)
+	}
+	if !strings.Contains(structure.DDL, "CREATE TABLE users") || !strings.Contains(structure.DDL, "DEFAULT 'anon'") {
+		t.Errorf("DDL = %q", structure.DDL)
 	}
 }

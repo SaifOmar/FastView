@@ -29,80 +29,94 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 
 	ui.Column(c).FillWidth().Gap(4).Padding(5, 8).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Segmented(c, &tab.mode, "Data", "Query").Label("View")
+			u.renderModeControl(c, tab)
 			ui.Divider(c).Height(20)
 			ui.Text(c, label).Bold().SingleLine()
 			ui.Text(c, pageInfo).TextColor(t.TextMuted).SingleLine()
 			ui.Spacer(c)
-			if ui.Button(c, "Refresh").Tooltip("Refresh (F5 or Cmd+R)").Clicked() {
+			if tab.mode == 2 {
+				ui.Text(c, "Table structure").TextColor(t.TextMuted)
+			} else if ui.Button(c, "Refresh").Tooltip("Refresh (F5 or Cmd+R)").Clicked() {
 				u.refresh(tab)
 			}
-			if ui.Button(c, "Export CSV").Disabled(tab.activeKey == "").Tooltip("Export current view or selected rows (Cmd+E)").Clicked() {
-				u.exportCSV(c, tab)
-			}
-			if ui.Button(c, "Edit").Disabled(!canEdit).Tooltip("Edit focused cell (F2)").Clicked() {
-				u.startInlineEdit(tab, tab.selected, focusedCol)
-			}
-			if ui.Button(c, "Insert").Disabled(!canInsert).Tooltip("Insert row (Cmd+I)").Clicked() {
-				u.openInsertModal(tab)
-			}
-			if ui.Button(c, "Delete").Disabled(!canDelete).Tooltip("Delete selected row(s)").Clicked() {
-				u.openDeleteConfirm(tab, delRows)
-			}
-			if ui.Button(c, "View Cell").Disabled(!canViewCell).Clicked() {
-				u.openCellViewer(tab, tab.selected, focusedCol)
-			}
-			if tab.inspectorOpen {
-				if ui.PrimaryButton(c, "Inspector").Tooltip("Toggle row inspector (Enter)").Clicked() {
-					tab.inspectorOpen = false
+			if tab.mode != 2 {
+				if ui.Button(c, "Export CSV").Disabled(tab.activeKey == "").Tooltip("Export current view or selected rows (Cmd+E)").Clicked() {
+					u.exportCSV(c, tab)
 				}
-			} else {
-				if ui.Button(c, "Inspector").Tooltip("Toggle row inspector (Enter)").Clicked() {
-					tab.inspectorOpen = true
+				if ui.Button(c, "Edit").Disabled(!canEdit).Tooltip("Edit focused cell (F2)").Clicked() {
+					u.startInlineEdit(tab, tab.selected, focusedCol)
+				}
+				if ui.Button(c, "Insert").Disabled(!canInsert).Tooltip("Insert row (Cmd+I)").Clicked() {
+					u.openInsertModal(tab)
+				}
+				if ui.Button(c, "Delete").Disabled(!canDelete).Tooltip("Delete selected row(s)").Clicked() {
+					u.openDeleteConfirm(tab, delRows)
+				}
+				if ui.Button(c, "View Cell").Disabled(!canViewCell).Clicked() {
+					u.openCellViewer(tab, tab.selected, focusedCol)
+				}
+				if tab.inspectorOpen {
+					if ui.PrimaryButton(c, "Inspector").Tooltip("Toggle row inspector (Enter)").Clicked() {
+						tab.inspectorOpen = false
+					}
+				} else {
+					if ui.Button(c, "Inspector").Tooltip("Toggle row inspector (Enter)").Clicked() {
+						tab.inspectorOpen = true
+					}
 				}
 			}
 		})
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "WHERE").Font("monospace").FontSize(12).TextColor(t.TextMuted)
-			in := ui.TextInput(c, &tab.filterText).Ref(&tab.filterHandle).Placeholder("Filter rows…").Grow(1)
-			in.HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
-					tab.filterText = tab.filter
-					tab.filterError = ""
-					return true
+		if tab.mode != 2 {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, "WHERE").Font("monospace").FontSize(12).TextColor(t.TextMuted)
+				in := ui.TextInput(c, &tab.filterText).Ref(&tab.filterHandle).Placeholder("Filter rows…").Grow(1)
+				in.HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
+						tab.filterText = tab.filter
+						tab.filterError = ""
+						return true
+					}
+					return false
+				})
+				if in.Submitted() {
+					u.applyFilter(tab, tab.filterText)
 				}
-				return false
+				if ui.PrimaryButton(c, "Apply").Tooltip("Apply filter (Enter)").Clicked() {
+					u.applyFilter(tab, tab.filterText)
+				}
+				if ui.Button(c, "Clear").Disabled(tab.filter == "" && tab.filterText == "").Clicked() {
+					u.applyFilter(tab, "")
+				}
 			})
-			if in.Submitted() {
-				u.applyFilter(tab, tab.filterText)
-			}
-			if ui.PrimaryButton(c, "Apply").Tooltip("Apply filter (Enter)").Clicked() {
-				u.applyFilter(tab, tab.filterText)
-			}
-			if ui.Button(c, "Clear").Disabled(tab.filter == "" && tab.filterText == "").Clicked() {
-				u.applyFilter(tab, "")
-			}
-		})
-	})
-	if tab.filterError != "" {
-		ui.Text(c, tab.filterError).FontSize(12).TextColor(t.Danger).Padding(4, 8)
-	}
-	if tab.loading {
-		ui.Text(c, "Loading rows…").FontSize(11).TextColor(t.TextMuted).Padding(2, 8)
-	}
-	if tab.loadError != "" {
-		ui.Text(c, tab.loadError).FontSize(12).TextColor(t.Danger).Padding(4, 8)
-	}
-	c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() { tab.filterHandle.Focus(c) })
-	c.OnWindowShortcut(0, ui.KeyF5, func() { u.refresh(tab) })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() { u.refresh(tab) })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyE, func() { u.exportCSV(c, tab) })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyI, func() {
-		if canInsert && !tab.hasModalOpen() {
-			u.openInsertModal(tab)
-			c.Invalidate()
 		}
 	})
+	if tab.mode != 2 && tab.filterError != "" {
+		ui.Text(c, tab.filterError).FontSize(12).TextColor(t.Danger).Padding(4, 8)
+	}
+	if tab.mode != 2 && tab.loading {
+		ui.Text(c, "Loading rows…").FontSize(11).TextColor(t.TextMuted).Padding(2, 8)
+	}
+	if tab.mode != 2 && tab.loadError != "" {
+		ui.Text(c, tab.loadError).FontSize(12).TextColor(t.Danger).Padding(4, 8)
+	}
+	if tab.mode != 2 {
+		c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() { tab.filterHandle.Focus(c) })
+		c.OnWindowShortcut(0, ui.KeyF5, func() { u.refresh(tab) })
+		c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() { u.refresh(tab) })
+		c.OnWindowShortcut(ui.Cmd, ui.KeyE, func() { u.exportCSV(c, tab) })
+		c.OnWindowShortcut(ui.Cmd, ui.KeyI, func() {
+			if canInsert && !tab.hasModalOpen() {
+				u.openInsertModal(tab)
+				c.Invalidate()
+			}
+		})
+	}
+}
+
+func (u *UI) renderModeControl(c *ui.Context, tab *TabState) {
+	if ui.Segmented(c, &tab.mode, "Data", "Query", "Structure").Label("View").Changed() && tab.mode == 2 {
+		u.loadStructure(c, tab)
+	}
 }
 
 func (u *UI) exportCSV(c *ui.Context, tab *TabState) {

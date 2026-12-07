@@ -25,6 +25,7 @@ type Service interface {
 	OpenPostgres(core.PostgresParams) (core.OpenResult, error)
 	CloseSession(sessionID string) error
 	SelectTable(sessionID, schema, name string) error
+	TableStructure(sessionID, schema, name string) (core.TableStructure, error)
 	RequestPage(sessionID string, offset int) error
 	SetSort(sessionID, column string, desc bool) error
 	SetFilter(sessionID, where string) error
@@ -350,9 +351,9 @@ func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
 		u.renderSidebar(c, tab)
 	}, func() {
 		ui.Column(c).Fill().Children(func() {
-			if tab.mode == 1 || tab.activeKey == "" {
+			if tab.mode == 1 {
 				ui.Row(c).FillWidth().Padding(5, 8).Background(c.Theme().Surface).Children(func() {
-					ui.Segmented(c, &tab.mode, "Data", "Query").Label("View")
+					u.renderModeControl(c, tab)
 				})
 			}
 			if tab.mode == 1 {
@@ -360,10 +361,17 @@ func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
 				return
 			}
 			if tab.activeKey == "" {
+				ui.Row(c).FillWidth().Padding(5, 8).Background(c.Theme().Surface).Children(func() {
+					u.renderModeControl(c, tab)
+				})
 				ui.Text(c, "Select a table or view").Padding(20).TextColor(c.Theme().TextMuted)
 				return
 			}
 			u.renderFilter(c, tab)
+			if tab.mode == 2 {
+				u.renderStructure(c, tab)
+				return
+			}
 			if tab.inspectorOpen {
 				ui.Split(c, &tab.inspectorWidth, func() {
 					u.renderGrid(c, tab)

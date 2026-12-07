@@ -65,6 +65,13 @@ type TabState struct {
 	querySelected   int
 	querySelection  ui.Selection[int]
 	querySplit      float32
+	structure       core.TableStructure
+	structureKey    string
+	structureError  string
+	schemaLoading   bool
+	schemaRequest   int
+	structureEditor editor.State
+	structTable     ui.ListState
 }
 
 func (t *TabState) connected() bool {
@@ -91,6 +98,9 @@ func (u *UI) createTab() *TabState {
 	}
 	t.QueryEditor.Buffer = editor.NewBuffer("")
 	t.QueryEditor.Buffer.SetLanguage(editor.LanguageFor("query.sql"))
+	t.structureEditor.Buffer = editor.NewBuffer("")
+	t.structureEditor.Buffer.SetLanguage(editor.LanguageFor("schema.sql"))
+	t.structureEditor.ReadOnly = true
 	t.TableState = ui.ListState{Selected: &t.selected, Selection: &t.selection, CellSelect: true}
 	t.queryTableState = ui.ListState{Selected: &t.querySelected, Selection: &t.querySelection, CellSelect: true}
 	return t

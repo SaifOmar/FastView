@@ -84,6 +84,103 @@ func kindFor(typ string) db.NodeKind {
 	return db.KindTable
 }
 
+func (c *Conn) TableStructure(ctx context.Context, schema, name string) (db.TableStructure, error) {
+	if c == nil || c.sq == nil {
+		return db.TableStructure{}, fmt.Errorf("table structure: connection closed")
+	}
+	if schema == "" {
+		schema = "main"
+	}
+	structure := db.TableStructure{}
+	rows, err := c.sq.QueryContext(ctx, "PRAGMA "+QuoteIdent(schema)+".table_info("+QuoteIdent(name)+")")
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: table_info: %w", schema, name, err)
+	}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var columnName, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &columnName, &columnType, &notnull, &defaultValue, &pk); err != nil {
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: scan column: %w", schema, name, err)
+		}
+		column := db.ColumnInfo{Name: columnName, Type: columnType, Nullable: notnull == 0 && pk == 0, PrimaryKey: pk > 0}
+		if defaultValue.Valid {
+			column.Default = defaultValue.String
+		}
+		structure.Columns = append(structure.Columns, column)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return structure, fmt.Errorf("table structure %s.%s: iterate columns: %w", schema, name, err)
+	}
+	rows.Close()
+
+	rows, err = c.sq.QueryContext(ctx, "PRAGMA "+QuoteIdent(schema)+".index_list("+QuoteIdent(name)+")")
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: index_list: %w", schema, name, err)
+	}
+	type indexInfo struct {
+		name   string
+		unique bool
+	}
+	var indexes []indexInfo
+	for rows.Next() {
+		var seq, unique, partial int
+		var indexName, origin string
+		if err := rows.Scan(&seq, &indexName, &unique, &origin, &partial); err != nil {
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: scan index: %w", schema, name, err)
+		}
+		indexes = append(indexes, indexInfo{name: indexName, unique: unique != 0})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return structure, fmt.Errorf("table structure %s.%s: iterate indexes: %w", schema, name, err)
+	}
+	rows.Close()
+	for _, listed := range indexes {
+		index := db.IndexInfo{Name: listed.name, Unique: listed.unique}
+		indexRows, err := c.sq.QueryContext(ctx, "PRAGMA "+QuoteIdent(schema)+".index_info("+QuoteIdent(listed.name)+")")
+		if err != nil {
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: index_info %s: %w", schema, name, listed.name, err)
+		}
+		for indexRows.Next() {
+			var seqno, cid int
+			var columnName sql.NullString
+			if err := indexRows.Scan(&seqno, &cid, &columnName); err != nil {
+				indexRows.Close()
+				rows.Close()
+				return structure, fmt.Errorf("table structure %s.%s: scan index column: %w", schema, name, err)
+			}
+			if columnName.Valid {
+				index.Columns = append(index.Columns, columnName.String)
+			}
+		}
+		if err := indexRows.Err(); err != nil {
+			indexRows.Close()
+			rows.Close()
+			return structure, fmt.Errorf("table structure %s.%s: iterate index columns: %w", schema, name, err)
+		}
+		indexRows.Close()
+		var definition sql.NullString
+		if err := c.sq.QueryRowContext(ctx, "SELECT sql FROM "+QuoteIdent(schema)+".sqlite_master WHERE type='index' AND name=?", listed.name).Scan(&definition); err != nil && err != sql.ErrNoRows {
+			return structure, fmt.Errorf("table structure %s.%s: index sql %s: %w", schema, name, listed.name, err)
+		}
+		if definition.Valid {
+			index.Definition = definition.String
+		}
+		structure.Indexes = append(structure.Indexes, index)
+	}
+
+	err = c.sq.QueryRowContext(ctx, "SELECT sql FROM "+QuoteIdent(schema)+".sqlite_master WHERE type IN ('table','view') AND name=?", name).Scan(&structure.DDL)
+	if err != nil {
+		return structure, fmt.Errorf("table structure %s.%s: ddl: %w", schema, name, err)
+	}
+	return structure, nil
+}
+
 // tableColumns reads PRAGMA table_info; pk column order is ignored —
 // any pk>0 marks IsPK (single-column PKs are the FastView paging case).
 func (c *Conn) tableColumns(ctx context.Context, table string) ([]db.Column, error) {

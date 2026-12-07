@@ -79,13 +79,13 @@ func (u *UI) renderNodeGroup(c *ui.Context, tab *TabState, title string, nodes [
 				btn.Background(bg)
 			}
 			if btn.Clicked() {
-				u.selectNode(tab, node)
+				u.selectNode(c, tab, node)
 			}
 		}
 	})
 }
 
-func (u *UI) selectNode(tab *TabState, node core.WireNode) {
+func (u *UI) selectNode(c *ui.Context, tab *TabState, node core.WireNode) {
 	if err := u.svc.SelectTable(tab.sessionID, node.Schema, node.Name); err != nil {
 		tab.loadError = err.Error()
 		u.setStatus(err.Error(), true)
@@ -111,4 +111,7 @@ func (u *UI) selectNode(tab *TabState, node core.WireNode) {
 	tab.insert = insertState{}
 	tab.deleteConfirm = deleteState{}
 	tab.viewer = cellViewerState{}
+	if tab.mode == 2 {
+		u.loadStructure(c, tab)
+	}
 }

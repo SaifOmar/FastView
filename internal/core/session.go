@@ -74,6 +74,10 @@ type Queryer interface {
 	Query(ctx context.Context, stmt string, rowCap int) ([]db.Column, [][][]byte, error)
 }
 
+type TableStructure = db.TableStructure
+type ColumnInfo = db.ColumnInfo
+type IndexInfo = db.IndexInfo
+
 type RowFetcher interface {
 	FetchRow(ctx context.Context, table, pkCol string, pkVal []byte) ([]db.Column, [][]byte, error)
 }
@@ -172,6 +176,20 @@ func (s *Session) Columns() ([]db.Column, error) {
 		return nil, errors.New("select a table first")
 	}
 	return s.node.Columns, nil
+}
+
+func (s *Session) TableStructure(ctx context.Context, schema, name string) (TableStructure, error) {
+	s.mu.Lock()
+	c := s.conn
+	s.mu.Unlock()
+	if c == nil {
+		return TableStructure{}, errors.New("no connection")
+	}
+	reader, ok := c.(db.Structurer)
+	if !ok {
+		return TableStructure{}, errors.New("table structure is unavailable for this connection")
+	}
+	return reader.TableStructure(ctx, schema, name)
 }
 
 // Close tears the session down: scopes are cancelled so nothing lands late, and

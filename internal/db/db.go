@@ -19,6 +19,32 @@ type Column struct {
 	IsPK     bool
 }
 
+type TableStructure struct {
+	Columns []ColumnInfo
+	Indexes []IndexInfo
+	DDL     string
+}
+
+type ColumnInfo struct {
+	Name       string
+	Type       string
+	Nullable   bool
+	PrimaryKey bool
+	Default    string
+}
+
+type IndexInfo struct {
+	Name       string
+	Unique     bool
+	Columns    []string
+	Definition string
+}
+
+// Structurer is the optional schema-inspection side of a connection.
+type Structurer interface {
+	TableStructure(ctx context.Context, schema, name string) (TableStructure, error)
+}
+
 // Node is one sidebar entry in the catalog tree.
 type Node struct {
 	Kind    NodeKind

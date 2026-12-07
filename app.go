@@ -309,6 +309,16 @@ func (a *App) SelectTable(id, schema, name string) error {
 	return a.SelectNode(id, key)
 }
 
+func (a *App) TableStructure(id, schema, name string) (core.TableStructure, error) {
+	s, err := a.session(id)
+	if err != nil {
+		return core.TableStructure{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	return s.TableStructure(ctx, schema, name)
+}
+
 // SetSort re-issues the stream under a new sort order.
 func (a *App) SetSort(id, col string, desc bool) error {
 	s, err := a.session(id)

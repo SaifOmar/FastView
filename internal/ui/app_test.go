@@ -10,25 +10,26 @@ import (
 )
 
 type testService struct {
-	theme       string
-	startupArg  string
-	recents     []core.RecentEntry
-	openDialog  func() (string, error)
-	openSQLite  func(string) (core.OpenResult, error)
-	testPG      func(core.PostgresParams) error
-	openPG      func(core.PostgresParams) (core.OpenResult, error)
-	closeSess   func(string) error
-	selectTable func(string, string, string) error
-	requestPage func(string, int) error
-	setSort     func(string, string, bool) error
-	setFilter   func(string, string) error
-	refresh     func(string) error
-	updateCell  func(string, string, *string, string, *string) (*core.WriteResult, error)
-	insertRow   func(string, []string, []*string) error
-	deleteRows  func(string, []core.RowRef) (int, error)
-	runQuery    func(string, string) error
-	exportCSV   func(string, string, [][]*string) (string, error)
-	onEvent     func(string, any)
+	theme          string
+	startupArg     string
+	recents        []core.RecentEntry
+	openDialog     func() (string, error)
+	openSQLite     func(string) (core.OpenResult, error)
+	testPG         func(core.PostgresParams) error
+	openPG         func(core.PostgresParams) (core.OpenResult, error)
+	closeSess      func(string) error
+	selectTable    func(string, string, string) error
+	tableStructure func(string, string, string) (core.TableStructure, error)
+	requestPage    func(string, int) error
+	setSort        func(string, string, bool) error
+	setFilter      func(string, string) error
+	refresh        func(string) error
+	updateCell     func(string, string, *string, string, *string) (*core.WriteResult, error)
+	insertRow      func(string, []string, []*string) error
+	deleteRows     func(string, []core.RowRef) (int, error)
+	runQuery       func(string, string) error
+	exportCSV      func(string, string, [][]*string) (string, error)
+	onEvent        func(string, any)
 }
 
 func (s *testService) SetWindow(*mygo.Window)          {}
@@ -72,6 +73,12 @@ func (s *testService) SelectTable(id, schema, name string) error {
 		return s.selectTable(id, schema, name)
 	}
 	return nil
+}
+func (s *testService) TableStructure(id, schema, name string) (core.TableStructure, error) {
+	if s.tableStructure != nil {
+		return s.tableStructure(id, schema, name)
+	}
+	return core.TableStructure{}, nil
 }
 func (s *testService) RequestPage(id string, offset int) error {
 	if s.requestPage != nil {
