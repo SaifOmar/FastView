@@ -427,11 +427,11 @@ func (a *App) ExportCSV(id, table string, only [][]*string) (string, error) {
 			return "", err
 		}
 	}
+	if err := a.config.SetLastDir(filepath.Dir(path)); err != nil {
+		return "", fmt.Errorf("could not save export directory: %w", err)
+	}
 	if err := s.ExportCSV(path, rows); err != nil {
 		return "", err
-	}
-	if err := a.config.SetLastDir(filepath.Dir(path)); err != nil {
-		a.emitWarning(id, fmt.Sprintf("could not save export directory: %v", err))
 	}
 	return path, nil
 }

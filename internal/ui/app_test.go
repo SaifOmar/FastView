@@ -26,6 +26,8 @@ type testService struct {
 	updateCell  func(string, string, *string, string, *string) (*core.WriteResult, error)
 	insertRow   func(string, []string, []*string) error
 	deleteRows  func(string, []core.RowRef) (int, error)
+	runQuery    func(string, string) error
+	exportCSV   func(string, string, [][]*string) (string, error)
 	onEvent     func(string, any)
 }
 
@@ -112,6 +114,18 @@ func (s *testService) DeleteRows(id string, refs []core.RowRef) (int, error) {
 		return s.deleteRows(id, refs)
 	}
 	return len(refs), nil
+}
+func (s *testService) RunQuery(id, sql string) error {
+	if s.runQuery != nil {
+		return s.runQuery(id, sql)
+	}
+	return nil
+}
+func (s *testService) ExportCSV(id, table string, rows [][]*string) (string, error) {
+	if s.exportCSV != nil {
+		return s.exportCSV(id, table, rows)
+	}
+	return "", nil
 }
 
 func TestRootViewRenders(t *testing.T) {

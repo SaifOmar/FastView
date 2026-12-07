@@ -35,6 +35,9 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 			if ui.Button(c, "Refresh").Tooltip("Refresh (F5 or Cmd+R)").Clicked() {
 				u.refresh(tab)
 			}
+			if ui.Button(c, "Export CSV").Disabled(tab.activeKey == "").Tooltip("Export current view or selected rows (Cmd+E)").Clicked() {
+				u.exportCSV(c, tab)
+			}
 			if ui.Button(c, "Edit").Disabled(!canEdit).Tooltip("Edit focused cell (F2)").Clicked() {
 				u.startInlineEdit(tab, tab.selected, focusedCol)
 			}
@@ -91,12 +94,53 @@ func (u *UI) renderFilter(c *ui.Context, tab *TabState) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() { tab.filterHandle.Focus(c) })
 	c.OnWindowShortcut(0, ui.KeyF5, func() { u.refresh(tab) })
 	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() { u.refresh(tab) })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyE, func() { u.exportCSV(c, tab) })
 	c.OnWindowShortcut(ui.Cmd, ui.KeyI, func() {
 		if canInsert && !tab.hasModalOpen() {
 			u.openInsertModal(tab)
 			c.Invalidate()
 		}
 	})
+}
+
+func (u *UI) exportCSV(c *ui.Context, tab *TabState) {
+	if tab == nil || !tab.connected() || tab.activeKey == "" {
+		return
+	}
+	var rows [][]*string
+	for _, row := range selectedRowIndices(tab) {
+		if values, ok := tab.rows[row]; ok {
+			rows = append(rows, values)
+		}
+	}
+	if len(rows) == 0 {
+		rows = nil
+	}
+	selection := len(rows) > 0
+	label := tab.activeNode.Name
+	svc := c.Services()
+	go func() {
+		path, err := u.svc.ExportCSV(tab.sessionID, label, rows)
+		u.runOnUI(svc, func() {
+			if err != nil {
+				tab.statusText = err.Error()
+				tab.statusIsErr = true
+				u.setStatus(err.Error(), true)
+				u.queueToast(err.Error())
+				return
+			}
+			if path == "" {
+				return
+			}
+			kind := "current view"
+			if selection {
+				kind = fmt.Sprintf("%d selected rows", len(rows))
+			}
+			tab.statusText = "Exporting " + kind + " to " + path
+			tab.statusIsErr = false
+			u.setStatus(tab.statusText, false)
+		})
+	}()
 }
 
 func (u *UI) applyFilter(tab *TabState, where string) {

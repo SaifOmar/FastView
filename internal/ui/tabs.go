@@ -2,8 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"fastview/internal/core"
 )
@@ -45,6 +47,22 @@ type TabState struct {
 	lastSort        ui.SortOrder
 	lastSortSet     bool
 	sort            ui.SortOrder
+	mode            int
+	QueryEditor     editor.State
+	queryColumns    []core.WireColumn
+	queryRows       map[int][]*string
+	queryTotal      int
+	queryFinal      bool
+	queryGeneration int
+	queryStream     bool
+	queryRunning    bool
+	queryError      string
+	queryStarted    time.Time
+	queryElapsed    time.Duration
+	queryTableState ui.ListState
+	querySelected   int
+	querySelection  ui.Selection[int]
+	querySplit      float32
 }
 
 func (t *TabState) connected() bool {
@@ -54,20 +72,25 @@ func (t *TabState) connected() bool {
 func (u *UI) createTab() *TabState {
 	u.tabSeq++
 	t := &TabState{
-		id:           fmt.Sprintf("tab-%d", u.tabSeq),
-		title:        "New tab",
-		selected:     -1,
+		id:             fmt.Sprintf("tab-%d", u.tabSeq),
+		title:          "New tab",
+		selected:       -1,
 		layouts:        make(map[string]ui.TableLayout),
 		sidebarWidth:   240,
 		inspectorWidth: 320,
 		rows:           make(map[int][]*string),
-		requested:    make(map[int]bool),
+		queryRows:      make(map[int][]*string),
+		querySplit:     280,
+		requested:      make(map[int]bool),
 		connect: connectForm{
 			pgPort:    "5432",
 			pgSSLMode: "prefer",
 		},
 	}
+	t.QueryEditor.Buffer = editor.NewBuffer("")
+	t.QueryEditor.Buffer.SetLanguage(editor.LanguageFor("query.sql"))
 	t.TableState = ui.ListState{Selected: &t.selected, Selection: &t.selection, CellSelect: true}
+	t.queryTableState = ui.ListState{Selected: &t.querySelected, Selection: &t.querySelection, CellSelect: true}
 	return t
 }
 

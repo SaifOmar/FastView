@@ -2,7 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -30,6 +32,8 @@ type Service interface {
 	UpdateCell(sessionID, pkCol string, pkVal *string, col string, val *string) (*core.WriteResult, error)
 	InsertRow(sessionID string, cols []string, vals []*string) error
 	DeleteRows(sessionID string, refs []core.RowRef) (int, error)
+	RunQuery(sessionID, sql string) error
+	ExportCSV(sessionID, table string, selectedRows [][]*string) (string, error)
 }
 
 type UI struct {
@@ -173,6 +177,17 @@ func (u *UI) handleEvent(name string, payload any) {
 		}
 		u.queueUI(func() {
 			if tab := u.tabBySession(stream.Session); tab != nil {
+				if stream.Reason == core.ReasonQuery {
+					tab.queryStream = true
+					tab.queryGeneration = stream.Gen
+					tab.queryRows = make(map[int][]*string)
+					tab.queryTotal = 0
+					tab.queryFinal = false
+					tab.querySelected = -1
+					tab.querySelection.Clear()
+					return
+				}
+				tab.queryStream = false
 				tab.generation = stream.Gen
 				tab.loading = true
 				tab.loadError = ""
@@ -191,6 +206,20 @@ func (u *UI) handleEvent(name string, payload any) {
 			return
 		}
 		u.queueUI(func() {
+			if tab := u.tabBySession(page.Session); tab != nil && tab.queryStream && page.Gen == tab.queryGeneration {
+				for i, row := range page.Rows {
+					tab.queryRows[page.Offset+i] = row
+				}
+				if page.Final {
+					tab.queryTotal = page.Offset + len(page.Rows)
+					tab.queryFinal = true
+				} else if page.Loaded > tab.queryTotal {
+					tab.queryTotal = page.Loaded
+				}
+				tab.queryRunning = false
+				tab.queryElapsed = time.Since(tab.queryStarted)
+				return
+			}
 			if tab := u.tabBySession(page.Session); tab != nil && page.Gen == tab.generation {
 				for i, row := range page.Rows {
 					tab.rows[page.Offset+i] = row
@@ -219,7 +248,22 @@ func (u *UI) handleEvent(name string, payload any) {
 		}
 		u.queueUI(func() {
 			if tab := u.tabBySession(loading.Session); tab != nil {
-				tab.loading = loading.Loading
+				if tab.queryRunning {
+					tab.queryRunning = loading.Loading
+				} else {
+					tab.loading = loading.Loading
+				}
+			}
+		})
+	case core.EventColumns:
+		columns, ok := payload.(core.WireColumns)
+		if !ok {
+			return
+		}
+		u.queueUI(func() {
+			if tab := u.tabBySession(columns.Session); tab != nil {
+				tab.queryColumns = columns.Columns
+				tab.queryError = ""
 			}
 		})
 	case core.EventError:
@@ -228,6 +272,12 @@ func (u *UI) handleEvent(name string, payload any) {
 			return
 		}
 		u.queueUI(func() {
+			if tab := u.tabBySession(event.Session); tab != nil && tab.queryRunning {
+				tab.queryRunning = false
+				tab.queryElapsed = time.Since(tab.queryStarted)
+				tab.queryError = event.Text
+				return
+			}
 			if tab := u.tabBySession(event.Session); tab != nil && event.Gen == tab.generation {
 				tab.loading = false
 				tab.loadError = event.Text
@@ -313,6 +363,11 @@ func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
 		u.renderSidebar(c, tab)
 	}, func() {
 		ui.Column(c).Fill().Children(func() {
+			ui.Segmented(c, &tab.mode, "Data", "Query").Label("View").Padding(6, 8)
+			if tab.mode == 1 {
+				u.renderConsole(c, tab)
+				return
+			}
 			if tab.activeKey == "" {
 				ui.Text(c, "Select a table or view").Padding(20).TextColor(c.Theme().TextMuted)
 				return
@@ -332,6 +387,25 @@ func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
 			u.renderCellViewer(c, tab)
 		})
 	}).Fill()
+}
+
+func (u *UI) runQuery(c *ui.Context, tab *TabState) {
+	if tab.queryRunning || strings.TrimSpace(tab.QueryEditor.Buffer.String()) == "" {
+		return
+	}
+	tab.queryRunning = true
+	tab.queryError = ""
+	tab.queryStarted = time.Now()
+	tab.queryRows = make(map[int][]*string)
+	tab.queryColumns = nil
+	tab.queryTotal = 0
+	tab.queryFinal = false
+	if err := u.svc.RunQuery(tab.sessionID, tab.QueryEditor.Buffer.String()); err != nil {
+		tab.queryRunning = false
+		tab.queryError = err.Error()
+		u.setStatus(err.Error(), true)
+	}
+	c.Invalidate()
 }
 
 func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
