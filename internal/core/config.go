@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 )
 
 func OmarchyThemePath() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
 	for _, dir := range []string{stateDir(), configBaseDir()} {
 		if dir == "" {
 			continue

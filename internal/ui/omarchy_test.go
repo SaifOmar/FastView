@@ -33,3 +33,18 @@ func TestOmarchyThemeFallsBackForMissingPaletteColors(t *testing.T) {
 		t.Fatalf("invalid color fallback = %+v", got)
 	}
 }
+
+func TestOmarchyOptionHiddenWithoutOmarchy(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	u := New(&testService{})
+	tester := ui.NewTester(u.View, 1200, 800)
+	if tester.HasText("Omarchy") {
+		t.Fatalf("expected Omarchy theme option hidden off Omarchy: %v", tester.Texts())
+	}
+	tester.Key(ui.Cmd, ui.KeyK)
+	tester.Type("Omarchy")
+	if tester.HasText("Theme: Omarchy") {
+		t.Fatalf("expected Theme: Omarchy hidden from palette off Omarchy: %v", tester.Texts())
+	}
+}

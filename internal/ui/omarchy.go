@@ -117,6 +117,12 @@ func colorLuminance(color ui.Color) float64 {
 	return 0.2126*channel(color.R) + 0.7152*channel(color.G) + 0.0722*channel(color.B)
 }
 
+func (u *UI) hasOmarchyTheme() bool {
+	u.themeMu.RLock()
+	defer u.themeMu.RUnlock()
+	return u.omarchyTheme != nil
+}
+
 func (u *UI) reloadOmarchyTheme() {
 	path := core.OmarchyThemePath()
 	var theme *ui.Theme

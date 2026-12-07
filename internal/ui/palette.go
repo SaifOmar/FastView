@@ -19,9 +19,11 @@ func (u *UI) renderPalette(c *ui.Context) {
 		{ID: "inspector", Title: "Toggle Row Inspector", Detail: "Action", Keywords: "details"},
 		{ID: "export-csv", Title: "Export CSV", Detail: "Action", Keywords: "download"},
 		{ID: "theme:system", Title: "Theme: System", Detail: "Action"},
-		{ID: "theme:omarchy", Title: "Theme: Omarchy", Detail: "Action"},
 		{ID: "theme:light", Title: "Theme: Light", Detail: "Action"},
 		{ID: "theme:dark", Title: "Theme: Dark", Detail: "Action"},
+	}
+	if u.hasOmarchyTheme() {
+		actions = append(actions, command.Item{ID: "theme:omarchy", Title: "Theme: Omarchy", Detail: "Action"})
 	}
 	items := make([]command.Item, 0, len(actions)+8)
 	tab := u.activeTab()

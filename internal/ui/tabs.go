@@ -277,21 +277,26 @@ func (u *UI) renderTabBar(c *ui.Context) {
 			u.palette.Open = true
 		}
 		ui.Divider(c).Height(20)
-		selectedTheme := 0
-		switch u.svc.ThemePreference() {
-		case "omarchy":
-			selectedTheme = 0
-		case "light":
-			selectedTheme = 2
-		case "dark":
-			selectedTheme = 3
-		default:
-			selectedTheme = 1
+		hasOmarchy := u.hasOmarchyTheme()
+		labels := []string{"System", "Light", "Dark"}
+		themes := []string{"system", "light", "dark"}
+		if hasOmarchy {
+			labels = []string{"Omarchy", "System", "Light", "Dark"}
+			themes = []string{"omarchy", "system", "light", "dark"}
 		}
-		if ui.Segmented(c, &selectedTheme, "Omarchy", "System", "Light", "Dark").Label("Theme").Changed() {
-			themes := []string{"omarchy", "system", "light", "dark"}
-			theme := themes[selectedTheme]
-			u.svc.SetThemePreference(theme)
+		selectedTheme := 0
+		pref := u.svc.ThemePreference()
+		for i, name := range themes {
+			if name == pref {
+				selectedTheme = i
+				break
+			}
+		}
+		if pref == "" && hasOmarchy {
+			selectedTheme = 0
+		}
+		if ui.Segmented(c, &selectedTheme, labels...).Label("Theme").Changed() {
+			u.svc.SetThemePreference(themes[selectedTheme])
 			c.Invalidate()
 		}
 	})
