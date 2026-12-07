@@ -30,6 +30,7 @@ const (
 // Config is the persisted application state.
 type Config struct {
 	Window WindowState `json:"window"`
+	Theme  string      `json:"theme,omitempty"`
 }
 
 // LoadConfig reads the config; a missing file yields defaults, not an error.
@@ -64,6 +65,20 @@ func (s *Store) Window() WindowState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cfg.Window
+}
+
+func (s *Store) Theme() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Theme
+}
+
+func (s *Store) SetTheme(theme string) error {
+	s.mu.Lock()
+	s.cfg.Theme = theme
+	cfg := s.cfg
+	s.mu.Unlock()
+	return s.write(cfg)
 }
 
 // SetLastDir remembers where the last export went, so the next save dialog

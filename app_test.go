@@ -58,7 +58,7 @@ func TestBrowseThroughTheBindings(t *testing.T) {
 	var catalog core.WireCatalog
 	var pages []core.WirePage
 	var streams []core.WireStream
-	a.emitFn = func(name string, data any) {
+	a.onEvent = func(name string, data any) {
 		switch name {
 		case core.EventCatalog:
 			catalog = data.(core.WireCatalog)

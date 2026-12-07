@@ -1,42 +1,24 @@
 version: '3'
 
-# Task runner for the Wails build. `make` is the public entry point and wraps
-# these tasks; see the Makefile. Only the two platforms FastView targets are
-# wired up: Linux and Windows.
-
-vars:
-  APP_NAME: "fastview"
-  BIN_DIR: "bin"
-  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
-  VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
-  GOOS: '{{.GOOS | default OS}}'
-  # Stamped into the binary and reported by `fastview --version`.
-  VERSION: '{{.VERSION | default "0.1.0"}}'
-
-includes:
-  common: ./build/Taskfile.yml
-  windows: ./build/windows/Taskfile.yml
-  linux: ./build/linux/Taskfile.yml
-
 tasks:
   build:
-    summary: Builds the application
     cmds:
-      - task: "{{.GOOS}}:build"
+      - mkdir -p bin
+      - CGO_ENABLED=0 go build -o bin/fastview .
 
-  run:
-    summary: Runs the application
+  build-windows:
     cmds:
-      - task: "{{.GOOS}}:run"
+      - mkdir -p bin
+      - GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o bin/fastview.exe .
 
   dev:
-    summary: Runs the application in development mode with hot reload
     cmds:
-      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+      - go run .
 
-  icons:
-    summary: Regenerates the Windows icon and the Linux desktop entry from appicon.png
+  vet:
     cmds:
-      - mkdir -p build/darwin
-      - task: common:generate:icons
-      - task: linux:generate:dotdesktop
+      - go vet ./...
+
+  test:
+    cmds:
+      - go test ./...

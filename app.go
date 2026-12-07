@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/egoist/mygo"
 
 	"fastview/internal/core"
 	"fastview/internal/db"
@@ -36,11 +36,13 @@ type App struct {
 
 	recents *core.Recents
 	config  *core.Store
-	wails   *application.App
+	window  *mygo.Window
 
 	// emitFn is where events go when there is no GUI runtime to deliver them,
 	// which is how the tests observe a session's output.
-	emitFn core.EmitFunc
+	onEvent    func(name string, payload any)
+	openDialog func() (string, error)
+	saveDialog func(table string) (string, error)
 }
 
 // PGConfig is the Postgres connect form as the frontend sends it.
@@ -78,18 +80,18 @@ func NewApp() *App {
 	return a
 }
 
-// Attach records the running application so sessions can emit events and show
-// native dialogs. Called from main before Run.
-func (a *App) attach(app *application.App) { a.wails = app }
+func (a *App) SetWindow(win *mygo.Window) { a.window = win }
+
+func (a *App) SetOnEvent(fn func(name string, payload any)) { a.onEvent = fn }
+
+func (a *App) ThemePreference() string { return a.config.Theme() }
+
+func (a *App) SetThemePreference(theme string) { _ = a.config.SetTheme(theme) }
 
 // emit is how the core pushes state at the frontend.
 func (a *App) emit(name string, data any) {
-	if a.wails != nil {
-		a.wails.Event.Emit(name, data)
-		return
-	}
-	if a.emitFn != nil {
-		a.emitFn(name, data)
+	if a.onEvent != nil {
+		a.onEvent(name, data)
 	}
 }
 
@@ -139,32 +141,35 @@ func (a *App) Recents() []core.WireRecent {
 // PickSQLiteFile shows the native open dialog and returns the chosen path, or ""
 // when the user cancels.
 func (a *App) PickSQLiteFile() (string, error) {
-	path, err := a.wails.Dialog.OpenFile().
-		SetTitle("Open a SQLite database").
-		AddFilter("SQLite databases", "*.db;*.sqlite;*.sqlite3;*.db3;*.s3db").
-		AddFilter("All files", "*").
-		SetDirectory(a.config.Window().LastDir).
-		PromptForSingleSelection()
+	if a.openDialog != nil {
+		return a.openDialog()
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent: a.window, Title: "Open a SQLite database",
+		DefaultPath: a.config.Window().LastDir,
+		Filters:     []mygo.FileFilter{{Name: "SQLite databases", Extensions: []string{"db", "sqlite", "sqlite3", "db3", "s3db"}}, {Name: "All files", Extensions: []string{"*"}}},
+	})
 	if err != nil {
 		return "", err
 	}
-	return path, nil
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return paths[0], nil
 }
 
 // PickExportPath asks where to write the CSV, defaulting to the table's name in
 // the directory last used for an export.
 func (a *App) pickExportPath(table string) (string, error) {
-	path, err := a.wails.Dialog.SaveFileWithOptions(&application.SaveFileDialogOptions{
-		Title:      "Export to CSV",
-		Filename:   table + ".csv",
-		Directory:  a.config.Window().LastDir,
-		Filters:    []application.FileFilter{{DisplayName: "CSV", Pattern: "*.csv"}},
-		ButtonText: "Export",
-	}).PromptForSingleSelection()
-	if err != nil {
-		return "", err
+	if a.saveDialog != nil {
+		return a.saveDialog(table)
 	}
-	return path, nil
+	return mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent: a.window, Title: "Export to CSV",
+		DefaultPath: filepath.Join(a.config.Window().LastDir, table+".csv"),
+		Filters:     []mygo.FileFilter{{Name: "CSV", Extensions: []string{"csv"}}},
+		ButtonLabel: "Export",
+	})
 }
 
 // OpenSQLite connects read-write and adds a tab. The file must exist: the DSN
