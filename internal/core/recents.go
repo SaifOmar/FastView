@@ -5,26 +5,39 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 )
 
-// Recent is one entry in the open-recents list.
-type Recent struct {
-	Kind  string `json:"kind"` // "sqlite" | "postgres"
-	Path  string `json:"path"` // file path or conn identifier
-	Label string `json:"label,omitempty"`
+type PostgresParams struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Database string `json:"database"`
+	User     string `json:"user"`
+	Password string `json:"password,omitempty"`
+	SSLMode  string `json:"sslMode,omitempty"`
+}
+
+type RecentEntry struct {
+	Kind     string `json:"kind"` // "sqlite" | "postgres"
+	Path     string `json:"path,omitempty"`
+	Label    string `json:"label,omitempty"`
+	Host     string `json:"host,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	Database string `json:"database,omitempty"`
+	User     string `json:"user,omitempty"`
+	SSLMode  string `json:"sslMode,omitempty"`
 }
 
 const maxRecents = 10
 
-// Recents is a thread-safe, persisted most-recently-used list of opened
-// datasources, capped at maxRecents.
 type Recents struct {
 	mu    sync.Mutex
-	items []Recent
+	path  string
+	items []RecentEntry
 }
 
-// LoadRecents reads the store; a missing file yields an empty list, not an error.
 func LoadRecents() (*Recents, error) {
 	dir, err := configDir()
 	if err != nil {
@@ -34,7 +47,7 @@ func LoadRecents() (*Recents, error) {
 }
 
 func loadRecentsFrom(path string) (*Recents, error) {
-	r := &Recents{}
+	r := &Recents{path: path}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return r, nil
@@ -43,8 +56,23 @@ func loadRecentsFrom(path string) (*Recents, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(data, &r.items); err != nil {
-		// Corrupt store: start fresh rather than failing the app.
 		return r, nil
+	}
+	for i := range r.items {
+		it := &r.items[i]
+		if it.Kind == "postgres" && it.Host == "" && it.Database == "" && it.Path != "" {
+			parts := strings.SplitN(it.Path, "|", 4)
+			if len(parts) == 4 {
+				it.Host = parts[0]
+				it.Port, _ = strconv.Atoi(parts[1])
+				it.Database = parts[2]
+				it.User = parts[3]
+				if it.SSLMode == "" {
+					it.SSLMode = "prefer"
+				}
+				it.Path = ""
+			}
+		}
 	}
 	if len(r.items) > maxRecents {
 		r.items = r.items[:maxRecents]
@@ -52,55 +80,68 @@ func loadRecentsFrom(path string) (*Recents, error) {
 	return r, nil
 }
 
-// List returns a copy of the entries, newest first.
-func (r *Recents) List() []Recent {
+func (r *Recents) List() []RecentEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]Recent, len(r.items))
+	out := make([]RecentEntry, len(r.items))
 	copy(out, r.items)
 	return out
 }
 
-// Add moves-to-front (or inserts) the entry identified by kind+path and
-// truncates to the cap. Callers must Save to persist.
-func (r *Recents) Add(kind, path, label string) {
+func (r *Recents) Add(entry RecentEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry := Recent{Kind: kind, Path: path, Label: label}
+	if entry.Kind == "postgres" {
+		entry.Path = ""
+	}
 	filtered := r.items[:0]
 	for _, it := range r.items {
-		if it.Kind != kind || it.Path != path {
+		if !sameRecent(it, entry) {
 			filtered = append(filtered, it)
 		}
 	}
-	r.items = append([]Recent{entry}, filtered...)
+	r.items = append([]RecentEntry{entry}, filtered...)
 	if len(r.items) > maxRecents {
 		r.items = r.items[:maxRecents]
 	}
 }
 
-// Save persists atomically (write temp + rename) so a crash never corrupts the
-// store.
-func (r *Recents) Save() error {
-	dir, err := configDir()
-	if err != nil {
-		return err
+func sameRecent(a, b RecentEntry) bool {
+	if a.Kind != b.Kind {
+		return false
 	}
+	if a.Kind == "postgres" {
+		return a.Host == b.Host && a.Port == b.Port && a.Database == b.Database && a.User == b.User && a.SSLMode == b.SSLMode
+	}
+	return a.Path == b.Path
+}
+
+func (r *Recents) Save() error {
+	target := r.path
+	if target == "" {
+		dir, err := configDir()
+		if err != nil {
+			return err
+		}
+		target = filepath.Join(dir, "recents.json")
+	}
+	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	r.mu.Lock()
 	data, err := json.MarshalIndent(r.items, "", "  ")
+	r.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "recents.json.tmp")
+	tmp := target + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, "recents.json"))
+	return os.Rename(tmp, target)
 }
 
-// configDir is where FastView keeps everything it persists.
 func configDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {

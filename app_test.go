@@ -184,6 +184,52 @@ func TestClosedTabsAreRefused(t *testing.T) {
 	}
 }
 
+func TestAppStructuredPostgresRecents(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a := NewApp()
+	a.recents.Add(core.RecentEntry{
+		Kind:     "postgres",
+		Label:    "host|a/db|b",
+		Host:     "host|a",
+		Port:     5432,
+		Database: "db|b",
+		User:     "user|c",
+		SSLMode:  "require",
+	})
+	if err := a.recents.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded := NewApp()
+	got := reloaded.Recents()
+	if len(got) != 1 {
+		t.Fatalf("got %d recents, want 1", len(got))
+	}
+	if got[0].Host != "host|a" || got[0].Database != "db|b" || got[0].User != "user|c" || got[0].SSLMode != "require" || got[0].Port != 5432 {
+		t.Fatalf("unexpected recent entry: %+v", got[0])
+	}
+}
+
+func TestPersistenceErrorsEmitWarning(t *testing.T) {
+	badDir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(badDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", badDir)
+	a := NewApp()
+	var warnings []core.WireStatus
+	a.SetOnEvent(func(name string, payload any) {
+		if name == core.EventStatus {
+			if ws, ok := payload.(core.WireStatus); ok {
+				warnings = append(warnings, ws)
+			}
+		}
+	})
+	a.SetThemePreference("dark")
+	if len(warnings) == 0 || !warnings[0].IsError {
+		t.Fatalf("expected persistence warning on EventStatus, got %+v", warnings)
+	}
+}
+
 func findNode(t *testing.T, nodes []core.WireNode, name string) string {
 	t.Helper()
 	for _, n := range nodes {

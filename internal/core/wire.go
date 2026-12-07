@@ -102,11 +102,12 @@ type WireColumns struct {
 	Columns []WireColumn `json:"columns"`
 }
 
-// WireRecent is one entry in the open-recents list.
-type WireRecent struct {
-	Kind  string `json:"kind"`
-	Path  string `json:"path"`
-	Label string `json:"label,omitempty"`
+type OpenResult struct {
+	ID              string     `json:"id"`
+	Kind            string     `json:"kind"`
+	Label           string     `json:"label"`
+	ReadOnlyWarning string     `json:"readOnlyWarning,omitempty"`
+	Catalog         []WireNode `json:"catalog,omitempty"`
 }
 
 // KindName renders a node kind for the frontend's grouping.

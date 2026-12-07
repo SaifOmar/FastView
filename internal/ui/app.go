@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"fmt"
 	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"fastview/internal/core"
 )
 
 type Service interface {
@@ -12,19 +15,53 @@ type Service interface {
 	SetOnEvent(func(string, any))
 	ThemePreference() string
 	SetThemePreference(string)
+	StartupArg() string
+	Recents() []core.RecentEntry
+	OpenFileDialog() (string, error)
+	OpenSQLite(path string) (core.OpenResult, error)
+	TestPostgres(core.PostgresParams) error
+	OpenPostgres(core.PostgresParams) (core.OpenResult, error)
+	CloseSession(sessionID string) error
 }
 
 type UI struct {
 	svc Service
 	mu  sync.RWMutex
 	win *mygo.Window
+
+	pendingMu     sync.Mutex
+	pending       []func()
+	pendingToasts []string
+
+	tabs        []*TabState
+	activeTabID string
+	tabSeq      int
+
+	recents     []core.RecentEntry
+	statusText  string
+	statusIsErr bool
 }
 
 func New(svc Service) *UI {
 	u := &UI{svc: svc}
-	svc.SetOnEvent(func(string, any) {
-		u.update()
-	})
+	first := u.createTab()
+	u.tabs = []*TabState{first}
+	u.activeTabID = first.id
+	u.recents = svc.Recents()
+
+	svc.SetOnEvent(u.handleEvent)
+
+	if arg := svc.StartupArg(); arg != "" {
+		res, err := svc.OpenSQLite(arg)
+		if err != nil {
+			first.connect.sqlitePath = arg
+			first.connect.sqliteErr = err.Error()
+			u.setStatus(err.Error(), true)
+		} else {
+			u.applyOpenResult(first, res)
+			u.recents = svc.Recents()
+		}
+	}
 	return u
 }
 
@@ -51,10 +88,113 @@ func (u *UI) update() {
 	}
 }
 
+func (u *UI) runOnUI(svc ui.Services, fn func()) {
+	u.mu.RLock()
+	win := u.win
+	u.mu.RUnlock()
+	if win != nil {
+		win.Update(fn)
+		return
+	}
+	u.pendingMu.Lock()
+	u.pending = append(u.pending, fn)
+	u.pendingMu.Unlock()
+	svc.Invalidate()
+}
+
+func (u *UI) queueUI(fn func()) {
+	u.mu.RLock()
+	win := u.win
+	u.mu.RUnlock()
+	if win != nil {
+		win.Update(fn)
+		return
+	}
+	u.pendingMu.Lock()
+	u.pending = append(u.pending, fn)
+	u.pendingMu.Unlock()
+}
+
+func (u *UI) drainPending(c *ui.Context) {
+	u.pendingMu.Lock()
+	fns := u.pending
+	u.pending = nil
+	toasts := u.pendingToasts
+	u.pendingToasts = nil
+	u.pendingMu.Unlock()
+
+	for _, fn := range fns {
+		fn()
+	}
+	for _, msg := range toasts {
+		c.Toast(msg)
+	}
+}
+
+func (u *UI) queueToast(msg string) {
+	if msg == "" {
+		return
+	}
+	u.pendingMu.Lock()
+	u.pendingToasts = append(u.pendingToasts, msg)
+	u.pendingMu.Unlock()
+}
+
+func (u *UI) handleEvent(name string, payload any) {
+	switch name {
+	case core.EventCatalog:
+		cat, ok := payload.(core.WireCatalog)
+		if !ok {
+			return
+		}
+		u.queueUI(func() {
+			if tab := u.tabBySession(cat.Session); tab != nil {
+				tab.catalog = cat.Nodes
+				if tab.title == "" || tab.title == "New tab" {
+					tab.title = cat.Label
+				}
+				if tab.driver == "" {
+					tab.driver = cat.Kind
+				}
+			}
+		})
+	case core.EventStatus:
+		ws, ok := payload.(core.WireStatus)
+		if !ok {
+			return
+		}
+		u.queueUI(func() {
+			if ws.Text == "" {
+				return
+			}
+			u.setStatus(ws.Text, ws.IsError)
+			if ws.IsError {
+				u.queueToast(ws.Text)
+			}
+		})
+	default:
+		u.update()
+	}
+}
+
+func (u *UI) setStatus(text string, isErr bool) {
+	u.statusText = text
+	u.statusIsErr = isErr
+}
+
 func (u *UI) View(c *ui.Context) {
+	u.drainPending(c)
+
+	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() {
+		u.newConnectTab()
+	})
+
+	t := c.Theme()
+	tab := u.activeTab()
+
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).FillWidth().Gap(12).Padding(16).Children(func() {
-			ui.Text(c, "FastView").FontSize(20).Bold()
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Padding(10, 16).Children(func() {
+			ui.Text(c, "FastView").FontSize(18).Bold()
 			ui.Spacer(c)
 			for _, theme := range []string{"system", "light", "dark"} {
 				if ui.Button(c, theme).Clicked() {
@@ -63,17 +203,71 @@ func (u *UI) View(c *ui.Context) {
 				}
 			}
 		})
+
+		u.renderTabBar(c)
+		ui.Divider(c)
+
 		ui.Box(c).Fill().Children(func() {
-			ui.Column(c).Fill().Center().Gap(8).Children(func() {
-				ui.Text(c, "Your databases will appear here").FontSize(18)
-				ui.Text(c, "Connect to SQLite or Postgres to get started")
-			})
+			if tab != nil {
+				c.Key(tab.id)
+				if tab.connected() {
+					u.renderConnectedBody(c, tab)
+				} else {
+					u.renderConnectView(c, tab)
+				}
+			}
 		})
-		ui.Row(c).FillWidth().Padding(10, 16).Children(func() {
-			ui.Text(c, "Ready")
-			ui.Spacer(c)
-			ui.Text(c, "No database connected")
-		})
+
+		ui.Divider(c)
+		u.renderStatusBar(c, tab, t)
+	})
+}
+
+func (u *UI) renderConnectedBody(c *ui.Context, tab *TabState) {
+	t := c.Theme()
+	tables := 0
+	for _, n := range tab.catalog {
+		if n.Kind == "table" {
+			tables++
+		}
+	}
+	tableText := fmt.Sprintf("%d tables", tables)
+	if tables == 1 {
+		tableText = "1 table"
+	}
+
+	ui.Column(c).Fill().Center().Gap(8).Padding(24).Children(func() {
+		ui.Text(c, tab.title).FontSize(22).Bold()
+		ui.Textf(c, "%s · %s", tab.driver, tableText).TextColor(t.TextMuted)
+		ui.Text(c, "Connected").TextColor(t.Success)
+		if tab.readOnlyWarning != "" {
+			ui.Text(c, tab.readOnlyWarning).TextColor(t.Warning)
+		}
+	})
+}
+
+func (u *UI) renderStatusBar(c *ui.Context, tab *TabState, t *ui.Theme) {
+	leftText := "Ready"
+	leftColor := t.TextMuted
+	if u.statusText != "" {
+		leftText = u.statusText
+		if u.statusIsErr {
+			leftColor = t.Danger
+		}
+	} else if tab != nil && tab.readOnlyWarning != "" {
+		leftText = tab.readOnlyWarning
+		leftColor = t.Warning
+	}
+
+	rightText := "No database connected"
+	if tab != nil && tab.connected() {
+		rightText = fmt.Sprintf("%s · %s", tab.driver, tab.title)
+	}
+
+	ui.Row(c).FillWidth().Padding(8, 16).Children(func() {
+		ui.Text(c, leftText).TextColor(leftColor)
+		ui.Spacer(c)
+		ui.Text(c, rightText).TextColor(t.TextMuted)
 	})
 }
 

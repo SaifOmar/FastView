@@ -45,27 +45,10 @@ type App struct {
 	saveDialog func(table string) (string, error)
 }
 
-// PGConfig is the Postgres connect form as the frontend sends it.
-type PGConfig struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Database string `json:"database"`
-	User     string `json:"user"`
-	Password string `json:"password"`
-	SSLMode  string `json:"sslMode"`
-}
-
 // RowRef addresses one row by its primary key, for a delete.
 type RowRef struct {
 	Col string  `json:"col"`
 	Val *string `json:"val"`
-}
-
-// OpenResult is what a successful connect returns.
-type OpenResult struct {
-	ID    string `json:"id"`
-	Kind  string `json:"kind"`
-	Label string `json:"label"`
 }
 
 // NewApp builds the service with its stores loaded.
@@ -86,13 +69,21 @@ func (a *App) SetOnEvent(fn func(name string, payload any)) { a.onEvent = fn }
 
 func (a *App) ThemePreference() string { return a.config.Theme() }
 
-func (a *App) SetThemePreference(theme string) { _ = a.config.SetTheme(theme) }
+func (a *App) SetThemePreference(theme string) {
+	if err := a.config.SetTheme(theme); err != nil {
+		a.emitWarning("", fmt.Sprintf("could not save theme preference: %v", err))
+	}
+}
 
 // emit is how the core pushes state at the frontend.
 func (a *App) emit(name string, data any) {
 	if a.onEvent != nil {
 		a.onEvent(name, data)
 	}
+}
+
+func (a *App) emitWarning(sessionID, msg string) {
+	a.emit(core.EventStatus, core.WireStatus{Session: sessionID, Text: msg, IsError: true})
 }
 
 // Config returns the persisted window geometry, so the frontend can restore it.
@@ -104,7 +95,7 @@ func (a *App) saveWindowState(w core.WindowState) {
 		return
 	}
 	if err := a.config.SetWindow(w); err != nil {
-		return
+		a.emitWarning("", fmt.Sprintf("could not save window state: %v", err))
 	}
 }
 
@@ -129,18 +120,13 @@ func (a *App) StartupArg() string {
 func (a *App) Version() string { return version }
 
 // Recents is the open-recently-used list for the connect screen.
-func (a *App) Recents() []core.WireRecent {
-	items := a.recents.List()
-	out := make([]core.WireRecent, 0, len(items))
-	for _, it := range items {
-		out = append(out, core.WireRecent{Kind: it.Kind, Path: it.Path, Label: it.Label})
-	}
-	return out
+func (a *App) Recents() []core.RecentEntry {
+	return a.recents.List()
 }
 
-// PickSQLiteFile shows the native open dialog and returns the chosen path, or ""
+// OpenFileDialog shows the native open dialog and returns the chosen path, or ""
 // when the user cancels.
-func (a *App) PickSQLiteFile() (string, error) {
+func (a *App) OpenFileDialog() (string, error) {
 	if a.openDialog != nil {
 		return a.openDialog()
 	}
@@ -175,82 +161,110 @@ func (a *App) pickExportPath(table string) (string, error) {
 // OpenSQLite connects read-write and adds a tab. The file must exist: the DSN
 // pins mode=rw precisely so a mistyped path fails instead of creating an empty
 // database.
-func (a *App) OpenSQLite(path string) (OpenResult, error) {
+func (a *App) OpenSQLite(path string) (core.OpenResult, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return OpenResult{}, errors.New("enter a path or pick a file")
+		return core.OpenResult{}, errors.New("enter a path or pick a file")
 	}
 	if st, err := os.Stat(path); err != nil {
-		return OpenResult{}, fmt.Errorf("%s cannot be opened", path)
+		return core.OpenResult{}, fmt.Errorf("%s cannot be opened", path)
 	} else if st.IsDir() {
-		return OpenResult{}, fmt.Errorf("%s is a directory, not a database", path)
+		return core.OpenResult{}, fmt.Errorf("%s is a directory, not a database", path)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	conn, err := sqlite.Open(ctx, path)
 	if err != nil {
-		return OpenResult{}, err
+		return core.OpenResult{}, err
 	}
 	nodes, err := conn.Catalog(ctx)
 	if err != nil {
 		_ = conn.Close()
-		return OpenResult{}, err
+		return core.OpenResult{}, err
 	}
 
-	// The console gets its own read-only handle. If that fails the connection is
-	// still perfectly good for browsing, so the tab opens without a queryer and
-	// the console reports that it has none.
 	var queryer core.Queryer
+	var readOnlyWarning string
 	if ro, err := sqlite.OpenReadOnly(ctx, path); err == nil {
 		queryer = ro
+	} else {
+		readOnlyWarning = fmt.Sprintf("read-only query console unavailable: %v", err)
 	}
 
 	label := filepath.Base(path)
 	id := a.addSession(conn, queryer, "sqlite", label, nodes)
-	a.recents.Add("sqlite", path, label)
-	_ = a.recents.Save()
-	return OpenResult{ID: id, Kind: "sqlite", Label: label}, nil
+	if readOnlyWarning != "" {
+		a.emitWarning(id, readOnlyWarning)
+	}
+	a.recents.Add(core.RecentEntry{Kind: "sqlite", Path: path, Label: label})
+	if err := a.recents.Save(); err != nil {
+		a.emitWarning(id, fmt.Sprintf("could not save recents: %v", err))
+	}
+	return core.OpenResult{
+		ID:              id,
+		Kind:            "sqlite",
+		Label:           label,
+		ReadOnlyWarning: readOnlyWarning,
+		Catalog:         core.WireNodes(nodes),
+	}, nil
 }
 
 // OpenPostgres connects and adds a tab. pgx enforces read-only for the console
 // with a transaction option rather than a second pool, so the same handle
 // serves both.
-func (a *App) OpenPostgres(cfg PGConfig) (OpenResult, error) {
+func (a *App) OpenPostgres(cfg core.PostgresParams) (core.OpenResult, error) {
+	host := strings.TrimSpace(cfg.Host)
+	database := strings.TrimSpace(cfg.Database)
+	user := strings.TrimSpace(cfg.User)
+	sslMode := strings.TrimSpace(cfg.SSLMode)
+
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	conn, err := postgres.Open(ctx, postgres.Options{
-		Host:     strings.TrimSpace(cfg.Host),
+		Host:     host,
 		Port:     cfg.Port,
-		Database: strings.TrimSpace(cfg.Database),
-		User:     strings.TrimSpace(cfg.User),
+		Database: database,
+		User:     user,
 		Password: cfg.Password,
-		SSLMode:  cfg.SSLMode,
+		SSLMode:  sslMode,
 	})
 	if err != nil {
-		return OpenResult{}, err
+		return core.OpenResult{}, err
 	}
 	nodes, err := conn.Catalog(ctx)
 	if err != nil {
 		_ = conn.Close()
-		return OpenResult{}, err
+		return core.OpenResult{}, err
 	}
-	label := strings.TrimSpace(cfg.Database)
-	if cfg.Host != "" {
-		label = cfg.Host + "/" + label
+	label := database
+	if host != "" {
+		label = host + "/" + label
 	}
 	id := a.addSession(conn, conn, "postgres", label, nodes)
 
-	// A Postgres recent is the connection identity, not a path: what is stored
-	// is enough to prefill the connect card, not to reopen it silently, because
-	// the password is not kept.
-	a.recents.Add("postgres", strings.Join([]string{cfg.Host, fmt.Sprint(cfg.Port), cfg.Database, cfg.User}, "|"), label)
-	_ = a.recents.Save()
-	return OpenResult{ID: id, Kind: "postgres", Label: label}, nil
+	a.recents.Add(core.RecentEntry{
+		Kind:     "postgres",
+		Label:    label,
+		Host:     host,
+		Port:     cfg.Port,
+		Database: database,
+		User:     user,
+		SSLMode:  sslMode,
+	})
+	if err := a.recents.Save(); err != nil {
+		a.emitWarning(id, fmt.Sprintf("could not save recents: %v", err))
+	}
+	return core.OpenResult{
+		ID:      id,
+		Kind:    "postgres",
+		Label:   label,
+		Catalog: core.WireNodes(nodes),
+	}, nil
 }
 
 // TestPostgres reports whether a connection would succeed, without adding a tab.
-func (a *App) TestPostgres(cfg PGConfig) error {
+func (a *App) TestPostgres(cfg core.PostgresParams) error {
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	conn, err := postgres.Open(ctx, postgres.Options{
@@ -259,7 +273,7 @@ func (a *App) TestPostgres(cfg PGConfig) error {
 		Database: strings.TrimSpace(cfg.Database),
 		User:     strings.TrimSpace(cfg.User),
 		Password: cfg.Password,
-		SSLMode:  cfg.SSLMode,
+		SSLMode:  strings.TrimSpace(cfg.SSLMode),
 	})
 	if err != nil {
 		return err
@@ -390,7 +404,9 @@ func (a *App) ExportCSV(id, table string, only [][]*string) (string, error) {
 	if err := s.ExportCSV(path, rows); err != nil {
 		return "", err
 	}
-	_ = a.config.SetLastDir(filepath.Dir(path))
+	if err := a.config.SetLastDir(filepath.Dir(path)); err != nil {
+		a.emitWarning(id, fmt.Sprintf("could not save export directory: %v", err))
+	}
 	return path, nil
 }
 

@@ -1,0 +1,174 @@
+package ui
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+
+	"fastview/internal/core"
+)
+
+type TabState struct {
+	id              string
+	sessionID       string
+	title           string
+	driver          string
+	readOnlyWarning string
+	catalog         []core.WireNode
+	connect         connectForm
+}
+
+func (t *TabState) connected() bool {
+	return t.sessionID != ""
+}
+
+func (u *UI) createTab() *TabState {
+	u.tabSeq++
+	return &TabState{
+		id:    fmt.Sprintf("tab-%d", u.tabSeq),
+		title: "New tab",
+		connect: connectForm{
+			pgPort:    "5432",
+			pgSSLMode: "prefer",
+		},
+	}
+}
+
+func (u *UI) newConnectTab() *TabState {
+	tab := u.createTab()
+	u.tabs = append(u.tabs, tab)
+	u.activeTabID = tab.id
+	return tab
+}
+
+func (u *UI) activeTab() *TabState {
+	for _, tab := range u.tabs {
+		if tab.id == u.activeTabID {
+			return tab
+		}
+	}
+	if len(u.tabs) > 0 {
+		return u.tabs[0]
+	}
+	return nil
+}
+
+func (u *UI) tabBySession(sessionID string) *TabState {
+	if sessionID == "" {
+		return nil
+	}
+	for _, tab := range u.tabs {
+		if tab.sessionID == sessionID {
+			return tab
+		}
+	}
+	return nil
+}
+
+func (u *UI) hasTab(id string) bool {
+	for _, tab := range u.tabs {
+		if tab.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *UI) applyOpenResult(tab *TabState, res core.OpenResult) {
+	if !u.hasTab(tab.id) {
+		if res.ID != "" {
+			_ = u.svc.CloseSession(res.ID)
+		}
+		return
+	}
+	tab.sessionID = res.ID
+	tab.title = res.Label
+	tab.driver = res.Kind
+	tab.readOnlyWarning = res.ReadOnlyWarning
+	if res.Catalog != nil {
+		tab.catalog = res.Catalog
+	}
+	if res.ReadOnlyWarning != "" {
+		u.setStatus(res.ReadOnlyWarning, true)
+	} else {
+		u.setStatus("Connected to "+res.Label, false)
+	}
+}
+
+func (u *UI) closeTab(id string) {
+	idx := -1
+	for i, tab := range u.tabs {
+		if tab.id == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	tab := u.tabs[idx]
+	if tab.sessionID != "" {
+		if err := u.svc.CloseSession(tab.sessionID); err != nil {
+			u.setStatus(err.Error(), true)
+		}
+	}
+	next := make([]*TabState, 0, len(u.tabs)-1)
+	next = append(next, u.tabs[:idx]...)
+	next = append(next, u.tabs[idx+1:]...)
+	u.tabs = next
+	if len(u.tabs) == 0 {
+		fresh := u.createTab()
+		u.tabs = []*TabState{fresh}
+		u.activeTabID = fresh.id
+		return
+	}
+	if u.activeTabID == id {
+		if idx >= len(u.tabs) {
+			idx = len(u.tabs) - 1
+		}
+		u.activeTabID = u.tabs[idx].id
+	}
+}
+
+func (u *UI) renderTabBar(c *ui.Context) {
+	t := c.Theme()
+	var closeID string
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(6, 12).Background(t.Surface).Children(func() {
+		for _, tab := range u.tabs {
+			active := tab.id == u.activeTabID
+			bg := t.Background
+			border := t.Border
+			if active {
+				bg = t.SurfacePressed
+				border = t.Accent
+			}
+			dot := t.TextMuted
+			if tab.connected() {
+				dot = t.Success
+			}
+			ui.Row(c.Key(tab.id)).AlignItems(ui.Center).Gap(4).Padding(4, 8).Radius(6).Background(bg).Border(1, border).Children(func() {
+				btn := ui.ButtonBase(c).Label(tab.title).Padding(2, 4).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Box(c).Size(8, 8).Radius(4).Background(dot)
+						txt := ui.Text(c, tab.title).FontSize(13)
+						if active {
+							txt.Bold()
+						}
+					})
+				})
+				if btn.Clicked() {
+					u.activeTabID = tab.id
+				}
+				if ui.Button(c, "×").Label("Close "+tab.title).Padding(2, 6).Clicked() {
+					closeID = tab.id
+				}
+			})
+		}
+		if ui.Button(c, "+").Tooltip("New tab (Ctrl+O)").Clicked() {
+			u.newConnectTab()
+		}
+	})
+	if closeID != "" {
+		u.closeTab(closeID)
+	}
+}
