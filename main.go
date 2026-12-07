@@ -14,6 +14,7 @@ import (
 var version = "0.1.0"
 
 func main() {
+	detachIfNeeded()
 	if runtime.GOOS == "linux" && os.Getenv("GTK_USE_PORTAL") == "" {
 		_ = os.Setenv("GTK_USE_PORTAL", "1")
 	}

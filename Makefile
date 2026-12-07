@@ -1,4 +1,4 @@
-.PHONY: all fmt vet test build build-windows dev run run-windows clean
+.PHONY: all fmt vet test build build-windows dev run run-windows install clean
 
 all: vet test build
 
@@ -20,10 +20,13 @@ build-windows:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o bin/fastview.exe .
 
 dev:
-	go run .
+	go run . --foreground
 
 run: build
-	./bin/fastview
+	./bin/fastview --foreground
+
+install:
+	./scripts/install.sh
 
 run-windows: build-windows
 

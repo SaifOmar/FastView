@@ -111,14 +111,12 @@ func (a *App) lastExportDir() string { return a.config.Window().LastDir }
 // opens it as its first tab: driving that from the frontend rather than from Go
 // keeps every connection event on the same side of the webview being ready.
 func (a *App) StartupArg() string {
-	if len(os.Args) < 2 {
-		return ""
+	for _, arg := range os.Args[1:] {
+		if !strings.HasPrefix(arg, "-") {
+			return arg
+		}
 	}
-	arg := os.Args[1]
-	if strings.HasPrefix(arg, "-") {
-		return ""
-	}
-	return arg
+	return ""
 }
 
 // Version is stamped at build time via -ldflags "-X main.version=…".
